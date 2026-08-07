@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery } from "@tanstack/react-query";
 import { AppLayout } from "../components/layout/AppLayout";
 import { purchaseReturnService } from "../services/purchaseReturnService";
 import { purchaseService } from "../services/purchaseService";
@@ -126,7 +126,6 @@ function noteFields(
 }
 
 function ManualPanel({ batchId, items }: { batchId: string; items?: InventoryItemDetail[] }) {
-  const queryClient = useQueryClient();
   const [reason, setReason] = useState("DEFECTIVE");
   const [debitNoteNumber, setDebitNoteNumber] = useState("");
   const [supplierCreditNoteNumber, setSupplierCreditNoteNumber] = useState("");
@@ -204,7 +203,6 @@ function ManualPanel({ batchId, items }: { batchId: string; items?: InventoryIte
 }
 
 function BatchPanel({ batchId, items }: { batchId: string; items?: InventoryItemDetail[] }) {
-  const queryClient = useQueryClient();
   const [reason, setReason] = useState("DEFECTIVE");
   const [debitNoteNumber, setDebitNoteNumber] = useState("");
   const [supplierCreditNoteNumber, setSupplierCreditNoteNumber] = useState("");

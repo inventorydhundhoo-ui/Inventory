@@ -31,11 +31,10 @@ export default function BatchDetail() {
   const [emptyInvoicePrompt, setEmptyInvoicePrompt] = useState(false);
   const [emptyInvoiceConfirmText, setEmptyInvoiceConfirmText] = useState("");
 
+  const invalidateInventoryQueries = useInvalidateInventoryQueries();
+
   const refreshAll = () => {
-    ["batch-detail", "purchase-import-reports", "purchase-batches", "sales-batch-detail", "sales-import-reports",
-      "sales-batches", "dashboard", "inventory-grouped", "inventory-devices", "inventory-history-imei",
-      "reports", "global-search"]
-      .forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }));
+    invalidateInventoryQueries();
   };
 
   const handleDeleted = (result: DeletionResult, emptyInvoice: boolean) => {
