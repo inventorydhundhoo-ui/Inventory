@@ -5,8 +5,10 @@ import { AppLayout } from "../components/layout/AppLayout";
 import { purchaseService } from "../services/purchaseService";
 import { tradingPartnerService } from "../services/tradingPartnerService";
 import { productCategoryService } from "../services/productCategoryService";
+import { TransactionSectionNav, PURCHASE_SECTION_ITEMS } from "../components/layout/TransactionSectionNav";
 import type { ManualPurchaseLine } from "../types/manualPurchase";
 import type { CategoryManufacturer, CategoryModel } from "../types/productCategory";
+import { apiErrorMessage } from "../lib/apiError";
 
 const emptyLine: ManualPurchaseLine = {
   productCategoryId: "",
@@ -21,6 +23,7 @@ export default function AddStock() {
 
   const [tradingPartnerId, setTradingPartnerId] = useState("");
   const [invoiceNumber, setInvoiceNumber] = useState("");
+  const [invoiceDate, setInvoiceDate] = useState("");
   const [lines, setLines] = useState<ManualPurchaseLine[]>([{ ...emptyLine }]);
   const [error, setError] = useState("");
   const [result, setResult] = useState<{ batchId: string; batchNumber: string; invoiceNumber: string | null; imported: number; failed: number } | null>(null);
@@ -45,6 +48,7 @@ export default function AddStock() {
       purchaseService.createManualPurchase({
         tradingPartnerId,
         invoiceNumber: invoiceNumber || undefined,
+        invoiceDate,
         lines,
       }),
     onSuccess: (batch) => {
@@ -60,7 +64,7 @@ export default function AddStock() {
       });
       setError("");
     },
-    onError: (err: any) => setError(err?.response?.data?.error ?? "Failed to add stock"),
+    onError: (err: unknown) => setError(apiErrorMessage(err, "Failed to add stock")),
   });
 
   const updateLine = (index: number, patch: Partial<ManualPurchaseLine>) => {
@@ -100,6 +104,13 @@ export default function AddStock() {
   if (categories && quantityCategories.length === 0) {
     return (
       <AppLayout title="Add Stock">
+        <div>
+          <h2 className="text-2xl font-bold text-gray-900">Purchase</h2>
+          <p className="text-gray-500">Manage purchases, manual stock entries and supplier returns.</p>
+        </div>
+
+        <TransactionSectionNav items={PURCHASE_SECTION_ITEMS} />
+
         <div className="bg-orange-50 text-orange-700 p-4 rounded-lg text-sm">
           No ready-to-use, quantity-based product categories exist yet. Create one under Product
           Categories (with "IMEI Required" turned off, and at least one manufacturer/model configured)
@@ -112,11 +123,11 @@ export default function AddStock() {
   return (
     <AppLayout title="Add Stock">
       <div>
-        <h2 className="text-2xl font-bold text-gray-900">Add Stock</h2>
-        <p className="text-gray-500">
-          Directly add quantity-based accessories to inventory — no Excel needed.
-        </p>
+        <h2 className="text-2xl font-bold text-gray-900">Purchase</h2>
+        <p className="text-gray-500">Manage purchases, manual stock entries and supplier returns.</p>
       </div>
+
+      <TransactionSectionNav items={PURCHASE_SECTION_ITEMS} />
 
       <form onSubmit={handleSubmit} className="max-w-2xl space-y-6">
         {error && (
@@ -139,7 +150,7 @@ export default function AddStock() {
         )}
 
         <div className="bg-white border border-gray-200 rounded-lg shadow-sm p-6 space-y-4">
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <div>
               <label className="block text-sm font-medium mb-1">Trading Partner *</label>
               <select
@@ -164,6 +175,11 @@ export default function AddStock() {
                 onChange={(e) => setInvoiceNumber(e.target.value)}
                 className="w-full border border-gray-300 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-[#D3D3D3]"
               />
+            </div>
+            <div>
+              <label className="block text-sm font-medium mb-1">Purchase Invoice Date *</label>
+              <input type="date" required value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)}
+                className="w-full border border-gray-300 rounded-lg px-3 py-2" />
             </div>
           </div>
         </div>
@@ -258,7 +274,7 @@ function ProductLineCard({
           </button>
         )}
       </div>
-      <div className="grid grid-cols-2 gap-3">
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
         <select
           value={line.productCategoryId}
           onChange={(e) => onChangeCategory(e.target.value)}
@@ -309,7 +325,7 @@ function ProductLineCard({
           placeholder="Unit Price (optional)"
           value={line.price ?? ""}
           onChange={(e) => onChangePrice(e.target.value ? Number(e.target.value) : undefined)}
-          className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-[#D3D3D3] col-span-2"
+          className="border border-gray-300 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-[#D3D3D3] sm:col-span-2"
         />
       </div>
     </div>

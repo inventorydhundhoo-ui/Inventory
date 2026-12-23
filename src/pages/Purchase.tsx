@@ -3,14 +3,26 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppLayout } from "../components/layout/AppLayout";
 import { purchaseService } from "../services/purchaseService";
 import { tradingPartnerService } from "../services/tradingPartnerService";
-import { Link } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
+import { TransactionSectionNav, PURCHASE_SECTION_ITEMS } from "../components/layout/TransactionSectionNav";
+import { WarrantyStatusBadge } from "../components/warranty/WarrantyStatusBadge";
+import { apiErrorMessage } from "../lib/apiError";
+import { withExcelImportProgress } from "../lib/excelImportProgress";
 
 export default function Purchase() {
   const queryClient = useQueryClient();
+  const navigate = useNavigate();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const invalidateInvoiceData = () => {
     ["purchase-batches", "batch-detail", "purchase-import-reports", "dashboard", "inventory-grouped",
       "inventory-devices", "inventory-history-imei", "reports", "global-search", "purchase-invoice-lookup"]
+      .forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }));
+  };
+  const invalidatePurchaseInvoiceViews = () => {
+    ["batch-detail", "purchase-import-reports", "dashboard", "inventory-category-summary",
+      "inventory-available-devices", "inventory-recent-activity", "device-details",
+      "device-complete-history", "reports", "global-search", "purchase-invoice-lookup",
+      "warranty-monitor", "partner-batches", "purchase-return"]
       .forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }));
   };
 
@@ -22,16 +34,21 @@ export default function Purchase() {
   const [lastResult, setLastResult] = useState<{ imported: number; failed: number; batchId: string; batchNumber: string } | null>(null);
 
   const [editingInvoiceBatchId, setEditingInvoiceBatchId] = useState<string | null>(null);
-  const [editInvoiceValue, setEditInvoiceValue] = useState("");
+  const [editInvoiceNumber, setEditInvoiceNumber] = useState("");
+  const [editInvoiceDate, setEditInvoiceDate] = useState("");
+  const [editInvoiceError, setEditInvoiceError] = useState("");
+  const invoiceSubmitLockedRef = useRef(false);
 
   const [reuploadingBatchId, setReuploadingBatchId] = useState<string | null>(null);
   const [reuploadFile, setReuploadFile] = useState<File | null>(null);
   const [reuploadSummary, setReuploadSummary] = useState<string>("");
 
-  const { data: batches, isLoading } = useQuery({
-    queryKey: ["purchase-batches"],
-    queryFn: purchaseService.getAll,
+  const [page, setPage] = useState(0);
+  const { data: invoicePage, isLoading, isError, refetch } = useQuery({
+    queryKey: ["purchase-batches", page],
+    queryFn: () => purchaseService.getPage(page, 50),
   });
+  const batches = invoicePage?.content;
 
   const { data: partners } = useQuery({
     queryKey: ["trading-partners"],
@@ -43,15 +60,17 @@ export default function Purchase() {
     enabled: invoiceNumber.trim().length > 1,
   });
 
+  const [importProgress, setImportProgress] = useState("");
   const uploadMutation = useMutation({
-    mutationFn: () => purchaseService.upload(selectedFile!, tradingPartnerId, invoiceNumber, invoiceDate),
+    mutationFn: () => withExcelImportProgress(progressId =>
+      purchaseService.upload(selectedFile!, tradingPartnerId, invoiceNumber, invoiceDate, progressId), setImportProgress),
     onSuccess: (batch) => {
       invalidateInvoiceData();
       setLastResult({
         imported: batch.importedRecords,
         failed: batch.failedRecords,
         batchId: batch.batchId,
-        batchNumber: batch.batchNumber ?? batch.invoiceNumber ?? batch.batchId,
+        batchNumber: batch.invoiceNumber ?? batch.batchNumber ?? "Invoice unavailable",
       });
       setSelectedFile(null);
       setInvoiceNumber("");
@@ -59,22 +78,46 @@ export default function Purchase() {
       setError("");
       if (fileInputRef.current) fileInputRef.current.value = "";
     },
-    onError: (err: any) => setError(err?.response?.data?.error ?? "Upload failed"),
+    onError: (err: unknown) => setError(apiErrorMessage(err, "Upload failed")),
   });
 
   const updateInvoiceMutation = useMutation({
-    mutationFn: () => purchaseService.updateInvoice(editingInvoiceBatchId!, editInvoiceValue, invoiceDate),
+    mutationFn: ({ batchId, invoice, date }: { batchId: string; invoice: string; date?: string }) =>
+      purchaseService.updateInvoice(batchId, invoice, date),
     onSuccess: (updatedBatch) => {
-      queryClient.setQueryData(["purchase-batches"], (current: any) =>
-        Array.isArray(current) ? current.map((batch) => batch.batchId === updatedBatch.batchId ? updatedBatch : batch) : current);
-      invalidateInvoiceData();
+      queryClient.setQueryData(["purchase-batches", page], (current: typeof invoicePage) =>
+        current ? { ...current, content: current.content.map((batch) =>
+          batch.batchId === updatedBatch.batchId ? { ...batch, ...updatedBatch } : batch) } : current);
+      invalidatePurchaseInvoiceViews();
       setEditingInvoiceBatchId(null);
-      setEditInvoiceValue("");
+      setEditInvoiceNumber("");
+      setEditInvoiceDate("");
+      setEditInvoiceError("");
     },
+    onError: (err: unknown) => setEditInvoiceError(apiErrorMessage(err, "Failed to update invoice")),
+    onSettled: () => { invoiceSubmitLockedRef.current = false; },
   });
 
+  const handleSaveInvoice = () => {
+    const trimmedInvoice = editInvoiceNumber.trim();
+    if (!trimmedInvoice) {
+      setEditInvoiceError("Invoice number cannot be empty");
+      return;
+    }
+    if (!editingInvoiceBatchId || invoiceSubmitLockedRef.current) return;
+    invoiceSubmitLockedRef.current = true;
+    setEditInvoiceError("");
+    updateInvoiceMutation.mutate({
+      batchId: editingInvoiceBatchId,
+      invoice: trimmedInvoice,
+      date: editInvoiceDate || undefined,
+    });
+  };
+
+  const [reuploadProgress, setReuploadProgress] = useState("");
   const reuploadMutation = useMutation({
-    mutationFn: () => purchaseService.reupload(reuploadingBatchId!, reuploadFile!),
+    mutationFn: () => withExcelImportProgress(progressId =>
+      purchaseService.reupload(reuploadingBatchId!, reuploadFile!, progressId), setReuploadProgress),
     onSuccess: (result) => {
       invalidateInvoiceData();
       setReuploadSummary(
@@ -85,10 +128,16 @@ export default function Purchase() {
     },
   });
 
+  const selectReuploadBatch = (batchId: string | null) => {
+    setReuploadingBatchId(batchId);
+    setReuploadFile(null);
+    reuploadMutation.reset();
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedFile || !tradingPartnerId) {
-      setError("Please select a trading partner and a file");
+    if (!selectedFile || !tradingPartnerId || !invoiceDate) {
+      setError("Please select a supplier, invoice date, and a file");
       return;
     }
     setLastResult(null);
@@ -101,8 +150,10 @@ export default function Purchase() {
     <AppLayout title="Purchase">
       <div>
         <h2 className="text-2xl font-bold text-gray-900">Purchase</h2>
-        <p className="text-gray-500">Import stock from supplier Excel files.</p>
+        <p className="text-gray-500">Manage purchases, manual stock entries and supplier returns.</p>
       </div>
+
+      <TransactionSectionNav items={PURCHASE_SECTION_ITEMS} />
 
       {reuploadSummary && (
         <div className="bg-gray-100 text-gray-800 text-sm px-4 py-3 rounded-lg">
@@ -190,8 +241,8 @@ export default function Purchase() {
             </div>
 
             <div>
-              <label className="block text-sm font-medium mb-1">Invoice Date</label>
-              <input type="date" value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)}
+              <label className="block text-sm font-medium mb-1">Purchase Invoice Date *</label>
+              <input type="date" required value={invoiceDate} onChange={(e) => setInvoiceDate(e.target.value)}
                 className="w-full border border-gray-300 rounded-lg px-3 py-2" />
             </div>
 
@@ -202,6 +253,7 @@ export default function Purchase() {
             >
               {uploadMutation.isPending ? "Uploading..." : "Upload & Import"}
             </button>
+            {uploadMutation.isPending && <p role="status" className="text-sm text-gray-600">{importProgress}</p>}
 
             <button
               type="button"
@@ -220,27 +272,28 @@ export default function Purchase() {
               <h3 className="font-semibold text-gray-900">Purchase Invoice Batches</h3>
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
+              <table className="w-full min-w-[48rem] text-left border-collapse">
                 <thead>
                   <tr className="border-b border-gray-200 bg-gray-50">
                     <th className="px-6 py-3 text-xs text-gray-400 uppercase">Invoice Number</th>
                     <th className="px-6 py-3 text-xs text-gray-400 uppercase">Supplier</th>
                     <th className="px-6 py-3 text-xs text-gray-400 uppercase">Records</th>
                     <th className="px-6 py-3 text-xs text-gray-400 uppercase">Purchase Invoice Number</th>
+                    <th className="px-6 py-3 text-xs text-gray-400 uppercase">Warranty Status</th>
                     <th className="px-6 py-3 text-xs text-gray-400 uppercase text-right">Errors</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
                   {isLoading && (
                     <tr>
-                      <td colSpan={5} className="px-6 py-6 text-center text-gray-400">
+                      <td colSpan={6} className="px-6 py-6 text-center text-gray-400">
                         Loading...
                       </td>
                     </tr>
                   )}
                   {!isLoading && batches?.length === 0 && (
                     <tr>
-                      <td colSpan={5} className="px-6 py-6 text-center text-gray-400">
+                      <td colSpan={6} className="px-6 py-6 text-center text-gray-400">
                         No purchase invoices yet.
                       </td>
                     </tr>
@@ -252,7 +305,7 @@ export default function Purchase() {
                           to={`/purchase/batch/${b.batchId}`}
                           className="font-medium text-gray-900 hover:underline"
                         >
-                          {b.batchNumber ?? b.invoiceNumber ?? b.batchId}
+                          {b.invoiceNumber ?? b.batchNumber ?? "Invoice unavailable"}
                         </Link>
                       </td>
                       <td className="px-6 py-4 text-sm">{partnerName(b.tradingPartnerId)}</td>
@@ -265,26 +318,43 @@ export default function Purchase() {
                             <input
                               type="text"
                               placeholder="Purchase Invoice Number"
-                              value={editInvoiceValue}
-                              onChange={(e) => setEditInvoiceValue(e.target.value)}
+                              aria-label="Purchase invoice number"
+                              value={editInvoiceNumber}
+                              onChange={(e) => setEditInvoiceNumber(e.target.value)}
                               className="border border-gray-300 rounded px-2 py-1 text-xs"
                             />
+                            <input
+                              type="date"
+                              aria-label="Purchase invoice date"
+                              value={editInvoiceDate}
+                              onChange={(e) => setEditInvoiceDate(e.target.value)}
+                              className="border border-gray-300 rounded px-2 py-1 text-xs"
+                            />
+                            {editInvoiceError && <div role="alert" className="text-xs text-red-700">{editInvoiceError}</div>}
                             <div className="flex gap-1">
                               <button
-                                onClick={() => updateInvoiceMutation.mutate()}
+                                type="button"
+                                onClick={handleSaveInvoice}
                                 disabled={updateInvoiceMutation.isPending}
                                 className="text-xs bg-[#000000] text-white px-2 py-1 rounded disabled:opacity-50"
                               >
-                                Save
+                                {updateInvoiceMutation.isPending ? "Saving..." : "Save"}
                               </button>
                               <button
-                                onClick={() => setEditingInvoiceBatchId(null)}
+                                type="button"
+                                onClick={() => {
+                                  setEditingInvoiceBatchId(null);
+                                  setEditInvoiceNumber("");
+                                  setEditInvoiceDate("");
+                                  setEditInvoiceError("");
+                                }}
+                                disabled={updateInvoiceMutation.isPending}
                                 className="text-xs border border-gray-300 px-2 py-1 rounded"
                               >
                                 Cancel
                               </button>
                               <Link
-                                to={`/purchase-return?batchId=${b.batchId}`}
+                                to={`/purchase/returns?batchId=${b.batchId}`}
                                 className="text-xs text-[#111827] underline"
                               >
                                 Return
@@ -293,10 +363,15 @@ export default function Purchase() {
                           </div>
                         ) : (
                           <button
+                            type="button"
                             onClick={() => {
+                              if (updateInvoiceMutation.isPending) return;
                               setEditingInvoiceBatchId(b.batchId);
-                              setEditInvoiceValue(b.invoiceNumber ?? "");
+                              setEditInvoiceNumber(b.invoiceNumber ?? b.batchNumber ?? "");
+                              setEditInvoiceDate(b.invoiceDate ?? "");
+                              setEditInvoiceError("");
                             }}
+                            disabled={updateInvoiceMutation.isPending}
                             className={`px-2 py-1 rounded-full text-xs font-semibold ${
                               b.invoiceStatus === "INVOICE_AVAILABLE" || b.invoiceStatus === "UPLOADED"
                                 ? "bg-green-50 text-green-700 hover:bg-green-100"
@@ -306,6 +381,16 @@ export default function Purchase() {
                             {b.pendingInvoice ? "Pending Invoice — Update" : b.invoiceNumber}
                           </button>
                         )}
+                      </td>
+                      <td className="px-6 py-4 text-sm">
+                        <WarrantyStatusBadge
+                          status={b.warrantyStatus}
+                          updatedCount={b.warrantyUpdatedCount}
+                          totalCount={b.warrantyTotalCount}
+                          durationConfiguredCount={b.warrantyDurationConfiguredCount}
+                          onClick={() => navigate(`/purchase/batch/${b.batchId}`)}
+                          ariaLabel={`Supplier warranty status for invoice ${b.invoiceNumber ?? b.batchNumber ?? "unavailable"}`}
+                        />
                       </td>
                       <td className="px-6 py-4 text-right">
                         {b.failedRecords > 0 ? (
@@ -321,7 +406,12 @@ export default function Purchase() {
                                 <input
                                   type="file"
                                   accept=".xlsx,.xls"
-                                  onChange={(e) => setReuploadFile(e.target.files?.[0] ?? null)}
+                                  aria-label="Corrected Excel file"
+                                  disabled={reuploadMutation.isPending}
+                                  onChange={(e) => {
+                                    setReuploadFile(e.target.files?.[0] ?? null);
+                                    reuploadMutation.reset();
+                                  }}
                                   className="text-xs"
                                 />
                                 <div className="flex gap-1">
@@ -330,19 +420,27 @@ export default function Purchase() {
                                     disabled={!reuploadFile || reuploadMutation.isPending}
                                     className="text-xs bg-[#000000] text-white px-2 py-1 rounded disabled:opacity-50"
                                   >
-                                    Submit
+                                    {reuploadMutation.isPending ? "Processing…" : "Submit"}
                                   </button>
+                                  {reuploadMutation.isPending && <span role="status">{reuploadProgress}</span>}
                                   <button
-                                    onClick={() => setReuploadingBatchId(null)}
+                                    onClick={() => selectReuploadBatch(null)}
+                                    disabled={reuploadMutation.isPending}
                                     className="text-xs border border-gray-300 px-2 py-1 rounded"
                                   >
                                     Cancel
                                   </button>
                                 </div>
+                                {reuploadMutation.isError && (
+                                  <p role="alert" className="text-xs text-red-700">
+                                    {apiErrorMessage(reuploadMutation.error, "Unable to upload the corrected Excel file. Please try again.")}
+                                  </p>
+                                )}
                               </div>
                             ) : (
                               <button
-                                onClick={() => setReuploadingBatchId(b.batchId)}
+                                onClick={() => selectReuploadBatch(b.batchId)}
+                                disabled={reuploadMutation.isPending}
                                 className="text-xs font-medium text-gray-900 hover:underline"
                               >
                                 Reupload Corrected
@@ -358,6 +456,20 @@ export default function Purchase() {
                 </tbody>
               </table>
             </div>
+            {isError && (
+              <button type="button" onClick={() => void refetch()} className="m-4 text-sm underline">
+                Could not load invoices. Retry
+              </button>
+            )}
+            {invoicePage && (invoicePage.totalPages > 1 || page > 0) && (
+              <div className="flex items-center justify-end gap-3 px-4 py-3 text-sm">
+                <button type="button" className="disabled:opacity-40" disabled={page === 0}
+                  onClick={() => setPage((previous) => previous - 1)}>Previous</button>
+                <span>Page {page + 1} of {invoicePage.totalPages}</span>
+                <button type="button" className="disabled:opacity-40" disabled={invoicePage.last}
+                  onClick={() => setPage((previous) => previous + 1)}>Next</button>
+              </div>
+            )}
           </div>
         </div>
       </div>

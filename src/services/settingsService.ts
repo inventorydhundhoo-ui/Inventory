@@ -8,9 +8,12 @@ export interface CompanySettings {
   email: string | null;
   gstNumber: string | null;
   dateFormat: string;
-  defaultWarrantyMonths: number;
-  lowStockThreshold: number;
   defaultExportFormat: string;
+  partnerGreetingMessage: string | null;
+  partnerSupportEmail: string | null;
+  partnerSupportPhone: string | null;
+  partnerSupportAddress: string | null;
+  returnRevertTimelineDays: number;
 }
 
 export const settingsService = {

@@ -1,5 +1,6 @@
 import { api } from "../lib/axios";
 import type { DeletionPreview, DeletionResult } from "../types/deletion";
+import type { ExcelPreview } from "../types/excelPreview";
 
 type BatchType = "PURCHASE" | "SALES";
 
@@ -34,6 +35,13 @@ export const deletionService = {
 
   fileUrl: (reportId: string): string => {
     return `${api.defaults.baseURL}/import-reports/${reportId}/file`;
+  },
+
+  // Online Excel View — fetches JSON only, never triggers a download. See fileUrl above,
+  // which remains the Download link.
+  previewFile: async (reportId: string, page: number, signal: AbortSignal): Promise<ExcelPreview> => {
+    const { data } = await api.get<ExcelPreview>(`/import-reports/${reportId}/preview`, { params: { page }, signal });
+    return data;
   },
 
   deleteQuantity: async (batchId: string, productKey: string, quantity: number, confirmationText: string) => {

@@ -1,3 +1,5 @@
+export type TradingPartnerAccessStatus = "NOT_ALLOWED" | "ALLOWED" | "PENDING";
+
 export interface TradingPartner {
   id: string;
   name: string;
@@ -13,6 +15,8 @@ export interface TradingPartner {
   pincode: string | null;
   remarks: string | null;
   status: "ACTIVE" | "INACTIVE";
+  accessStatus: TradingPartnerAccessStatus;
+  accessRemark: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -22,7 +26,7 @@ export interface TradingPartnerPayload {
   organizationName?: string;
   mobileNumber: string;
   alternateMobileNumber?: string;
-  email?: string;
+  email: string;
   gstNumber?: string;
   address?: string;
   city?: string;
@@ -30,4 +34,16 @@ export interface TradingPartnerPayload {
   country?: string;
   pincode?: string;
   remarks?: string;
+}
+
+export interface TemporaryPasswordRequest {
+  temporaryPassword?: string;
+}
+
+export interface TradingPartnerCredentialResponse {
+  partner: TradingPartner;
+  username: string;
+  temporaryPassword: string | null;
+  passwordIssued: boolean;
+  generated: boolean;
 }

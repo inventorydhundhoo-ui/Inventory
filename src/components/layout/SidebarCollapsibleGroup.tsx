@@ -19,7 +19,9 @@ interface SidebarCollapsibleGroupProps {
  *  the expand/collapse, chevron rotation, and active-state logic exist in exactly one place. */
 export function SidebarCollapsibleGroup({ label, icon, items, expanded, onToggle }: SidebarCollapsibleGroupProps) {
   const location = useLocation();
-  const isGroupActive = items.some((item) => location.pathname === item.path);
+  const isGroupActive = items.some(
+    (item) => location.pathname === item.path || location.pathname.startsWith(`${item.path}/`)
+  );
 
   return (
     <div>

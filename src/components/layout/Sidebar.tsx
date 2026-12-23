@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { NavLink, useLocation } from "react-router-dom";
+import { useOptionalAuth } from "../../context/AuthContext";
 import dhundhooLogo from "../../assets/dhundhoo-logo.png";
 import { SidebarCollapsibleGroup, type SidebarChildItem } from "./SidebarCollapsibleGroup";
 
@@ -15,6 +16,12 @@ const icons = {
     <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" className="h-4 w-4">
       <path d="M4 7.5L10 4.5L16 7.5V14.5L10 17.5L4 14.5V7.5Z" strokeWidth="1.75" strokeLinejoin="round" />
       <path d="M4 7.5L10 10.5L16 7.5" strokeWidth="1.75" strokeLinecap="round" />
+    </svg>
+  ),
+  adjustment: (
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" className="h-4 w-4">
+      <path d="M5 6H15M5 10H15M5 14H11" strokeWidth="1.75" strokeLinecap="round" />
+      <path d="M14 12V16M12 14H16" strokeWidth="1.75" strokeLinecap="round" />
     </svg>
   ),
   purchase: (
@@ -66,6 +73,12 @@ const icons = {
       <path d="M5 14H9" strokeWidth="1.75" strokeLinecap="round" />
     </svg>
   ),
+  warranty: (
+    <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" className="h-4 w-4">
+      <path d="M10 4L15.5 6.2V10C15.5 13.2 13.1 15.9 10 16.8C6.9 15.9 4.5 13.2 4.5 10V6.2L10 4Z" strokeWidth="1.75" strokeLinejoin="round" />
+      <path d="M7.5 10L9.2 11.7L12.5 8.3" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" />
+    </svg>
+  ),
   reports: (
     <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" className="h-4 w-4">
       <path d="M6 14H8V10H6V14Z" strokeWidth="1.75" strokeLinecap="round" />
@@ -95,116 +108,129 @@ const icons = {
 const topLevelItems: SidebarChildItem[] = [
   { label: "Dashboard", path: "/dashboard", icon: icons.dashboard },
   { label: "Inventory", path: "/inventory", icon: icons.inventory },
+  { label: "Purchase", path: "/purchase", icon: icons.purchase },
+  { label: "Sales", path: "/sales", icon: icons.sales },
 ];
 
 const bottomLevelItems: SidebarChildItem[] = [
   { label: "Reports", path: "/reports", icon: icons.reports },
 ];
 
-const purchaseGroupItems: SidebarChildItem[] = [
-  { label: "Purchase", path: "/purchase", icon: icons.purchase },
-  { label: "Add Stock", path: "/add-stock", icon: icons.addStock },
-  { label: "Purchase Return", path: "/purchase-return", icon: icons.purchaseReturn },
-];
-
-const salesGroupItems: SidebarChildItem[] = [
-  { label: "Sales", path: "/sales", icon: icons.sales },
-  { label: "Manual Sale", path: "/manual-sale", icon: icons.manualSale },
-  { label: "Sales Return", path: "/sales-return", icon: icons.salesReturn },
-];
-
 const manageGroupItems: SidebarChildItem[] = [
   { label: "Trading Partners", path: "/trading-partners", icon: icons.tradingPartners },
   { label: "Product Categories", path: "/product-categories", icon: icons.productCategories },
+  { label: "Adjustment", path: "/adjustments", icon: icons.adjustment },
   { label: "Settings", path: "/settings", icon: icons.settings },
 ];
 
-type GroupId = "purchase" | "sales" | "manage";
-
-function groupForPath(pathname: string): GroupId | null {
-  if (purchaseGroupItems.some((item) => item.path === pathname)) return "purchase";
-  if (salesGroupItems.some((item) => item.path === pathname)) return "sales";
-  if (manageGroupItems.some((item) => item.path === pathname)) return "manage";
-  return null;
+// Prefix-aware match: covers both a top-level item's own page (e.g. "/purchase") and any
+// nested route under it (e.g. "/purchase/add-stock", "/purchase/returns", "/purchase/batch/:id"),
+// mirroring how NavLink itself decides "isActive" for these same links.
+function pathMatchesItem(pathname: string, itemPath: string): boolean {
+  return pathname === itemPath || pathname.startsWith(`${itemPath}/`);
 }
 
-export function Sidebar() {
+function isManageActive(pathname: string): boolean {
+  return manageGroupItems.some((item) => pathMatchesItem(pathname, item.path));
+}
+
+export function Sidebar({ mobileOpen, onClose }: { mobileOpen: boolean; onClose: () => void }) {
   const location = useLocation();
+  const { user } = useOptionalAuth() ?? { user: null };
 
-  // Whichever group contains the current page starts expanded — covers both a fresh
-  // page load and a direct URL navigation (typing /settings in the address bar, etc.).
-  const [expandedGroup, setExpandedGroup] = useState<GroupId | null>(() => groupForPath(location.pathname));
+  // Manage starts expanded when a direct URL/page load lands inside it
+  // (typing /settings in the address bar, etc.).
+  const [manageExpanded, setManageExpanded] = useState<boolean>(() => isManageActive(location.pathname));
 
-  // If the route changes to a page inside a different group (link click, back/forward,
-  // programmatic navigation), keep that group's section open — same accordion rule,
+  // If the route changes to a page inside Manage (link click, back/forward,
+  // programmatic navigation), keep that section open — same accordion rule,
   // just re-applied whenever the active page itself changes.
   useEffect(() => {
-    const activeGroup = groupForPath(location.pathname);
-    if (activeGroup) setExpandedGroup(activeGroup);
+    if (isManageActive(location.pathname)) setManageExpanded(true);
   }, [location.pathname]);
 
-  const toggleGroup = (id: GroupId) => {
-    setExpandedGroup((current) => (current === id ? null : id));
-  };
+  // Route change should always close the mobile drawer (no-op on desktop / when
+  // already closed, since setState is a no-op if the value doesn't change).
+  useEffect(() => {
+    onClose();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.pathname]);
 
-  const topLevelLinkClass = ({ isActive }: { isActive: boolean }) =>
-    `flex items-center gap-3 px-4 py-3 rounded-xl text-sm transition-colors duration-200 ${
+  const toggleManage = () => setManageExpanded((current) => !current);
+
+  const topLevelLinkClass = (path: string) => {
+    const isActive = pathMatchesItem(location.pathname, path);
+    return `flex items-center gap-3 px-4 py-3 rounded-xl text-sm transition-colors duration-200 ${
       isActive
         ? "text-slate-950 font-medium border-l-2 border-slate-950 bg-[#F7F7F7]"
         : "text-slate-700 hover:bg-[#F5F5F5]"
     }`;
+  };
 
   return (
-    <aside className="w-[250px] h-screen sticky left-0 top-0 flex flex-col py-6 bg-white border-r border-[#E5E7EB] overflow-y-auto shrink-0">
-      <div className="px-6 mb-8 flex items-center gap-3">
-        <div className="w-[54px] h-[54px] flex items-center justify-center rounded-lg bg-white border border-gray-200">
-          <img src={dhundhooLogo} alt="Dhundhoo logo" className="max-h-[36px] max-w-full object-contain" />
+    <>
+      {mobileOpen && (
+        <div
+          className="fixed inset-0 z-40 bg-black/40 lg:hidden"
+          onClick={onClose}
+          aria-hidden="true"
+        />
+      )}
+      <aside
+        id="mobile-sidebar"
+        aria-label="Main navigation"
+        className={`fixed inset-y-0 left-0 z-50 flex h-screen w-[min(280px,85vw)] flex-col overflow-y-auto border-r border-[#E5E7EB] bg-white py-6 shadow-xl transition-transform duration-300 ease-in-out
+          lg:sticky lg:top-0 lg:z-auto lg:h-screen lg:w-[250px] lg:translate-x-0 lg:shadow-none lg:shrink-0
+          ${mobileOpen ? "translate-x-0" : "-translate-x-full"}`}
+      >
+        <div className="px-6 mb-8 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-[54px] h-[54px] flex items-center justify-center rounded-lg bg-white border border-gray-200 shrink-0">
+              <img src={dhundhooLogo} alt="Dhundhoo logo" className="max-h-[36px] max-w-full object-contain" />
+            </div>
+            <div className="flex flex-col min-w-0">
+              <span className="font-semibold text-sm text-slate-950 truncate max-w-[140px]">
+                {user?.organizationName ?? "DHUNDHOO"}
+              </span>
+              <span className="text-[10px] uppercase tracking-[0.22em] text-slate-500 mt-0.5">Inventory Management</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close menu"
+            className="lg:hidden shrink-0 h-9 w-9 flex items-center justify-center rounded-lg text-slate-500 hover:bg-[#F5F5F5]"
+          >
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" className="h-4 w-4">
+              <path d="M5 5L15 15M15 5L5 15" strokeWidth="1.75" strokeLinecap="round" />
+            </svg>
+          </button>
         </div>
-        <div className="flex flex-col">
-          <span className="font-semibold text-sm text-slate-950">DHUNDHOO</span>
-          <span className="text-[10px] uppercase tracking-[0.22em] text-slate-500 mt-0.5">Inventory Management</span>
-        </div>
-      </div>
 
-      <nav className="flex-1 px-4 space-y-1">
+        <nav className="flex-1 px-4 space-y-1">
         {topLevelItems.map((item) => (
-          <NavLink key={item.path} to={item.path} className={topLevelLinkClass}>
+          <NavLink key={item.path} to={item.path} className={() => topLevelLinkClass(item.path)}>
             <span className="text-slate-700">{item.icon}</span>
             <span>{item.label}</span>
           </NavLink>
         ))}
-
-        <SidebarCollapsibleGroup
-          label="Purchase"
-          icon={icons.purchase}
-          items={purchaseGroupItems}
-          expanded={expandedGroup === "purchase"}
-          onToggle={() => toggleGroup("purchase")}
-        />
-
-        <SidebarCollapsibleGroup
-          label="Sales"
-          icon={icons.sales}
-          items={salesGroupItems}
-          expanded={expandedGroup === "sales"}
-          onToggle={() => toggleGroup("sales")}
-        />
 
         <SidebarCollapsibleGroup
           label="Manage"
           icon={icons.manage}
           items={manageGroupItems}
-          expanded={expandedGroup === "manage"}
-          onToggle={() => toggleGroup("manage")}
+          expanded={manageExpanded}
+          onToggle={toggleManage}
         />
 
-        {bottomLevelItems.map((item) => (
-          <NavLink key={item.path} to={item.path} className={topLevelLinkClass}>
-            <span className="text-slate-700">{item.icon}</span>
-            <span>{item.label}</span>
-          </NavLink>
-        ))}
-      </nav>
-    </aside>
+          {bottomLevelItems.map((item) => (
+            <NavLink key={item.path} to={item.path} className={() => topLevelLinkClass(item.path)}>
+              <span className="text-slate-700">{item.icon}</span>
+              <span>{item.label}</span>
+            </NavLink>
+          ))}
+        </nav>
+      </aside>
+    </>
   );
 }

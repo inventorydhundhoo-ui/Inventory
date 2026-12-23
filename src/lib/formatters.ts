@@ -1,5 +1,17 @@
 const unavailable = "Not Available";
 
+const DATE_ONLY_PATTERN = /^(\d{4})-(\d{2})-(\d{2})$/;
+
+/** Parses a backend LocalDate (yyyy-MM-dd) as a LOCAL calendar date. `new Date("yyyy-MM-dd")`
+ *  is UTC midnight and shows the previous day in UTC-negative time zones. Any other string
+ *  (e.g. a LocalDateTime) falls through to the normal Date parser. */
+export function parseDateOnly(value: string): Date {
+  const match = DATE_ONLY_PATTERN.exec(value);
+  return match
+    ? new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]))
+    : new Date(value);
+}
+
 export function displayValue(value: unknown, fallback = unavailable): string {
   if (value === null || value === undefined || value === "") return fallback;
   return String(value);
@@ -7,7 +19,7 @@ export function displayValue(value: unknown, fallback = unavailable): string {
 
 export function formatDate(value: string | null | undefined): string {
   if (!value) return unavailable;
-  const date = new Date(value);
+  const date = parseDateOnly(value);
   if (Number.isNaN(date.getTime())) return unavailable;
   return new Intl.DateTimeFormat("en-GB", {
     day: "2-digit",

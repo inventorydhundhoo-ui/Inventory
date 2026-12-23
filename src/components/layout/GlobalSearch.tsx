@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { displayValue, formatDate, formatDateTime, formatQuantity, formatStatus, statusClass } from "../../lib/formatters";
+import { warrantyStatusLabel } from "../../lib/warrantyDisplay";
 import { searchService } from "../../services/searchService";
 import type { SearchResultItem, SearchResultType } from "../../types/search";
 
@@ -12,6 +13,7 @@ const GROUPS: { type: SearchResultType; label: string; key: keyof ReturnTypeShap
   { type: "SALES_BATCH", label: "Sales Invoices", key: "salesBatches" },
   { type: "PURCHASE_INVOICE", label: "Purchase Invoices", key: "purchaseInvoices" },
   { type: "SALES_INVOICE", label: "Sales Invoices", key: "salesInvoices" },
+  { type: "ADJUSTMENT", label: "Adjustments", key: "adjustments" },
   { type: "TRADING_PARTNER", label: "Trading Partners", key: "tradingPartners" },
 ];
 
@@ -26,7 +28,36 @@ function Field({ label, value }: { label: string; value: unknown }) {
   );
 }
 
+/** Compact one-line-per-side Warranty summary for DEVICE results — mirrors backend's
+ *  supplierWarrantyStatus/customerWarrantyStatus (already resolved server-side, no extra
+ *  request here). Keeps parity with the shared warrantyStatusLabel() wording used across
+ *  Device Details / Warranty Monitor / Dashboard. */
+function warrantySearchLine(status: SearchResultItem["supplierWarrantyStatus"] | SearchResultItem["customerWarrantyStatus"], endDate: string | null) {
+  if (status === "NOT_ASSIGNED") return "Not Assigned";
+  if (status === "STARTS_ON_SALE") return "Starts on Sale";
+  if (status === "NONE") return "None";
+  if (!status) return "—";
+  const label = warrantyStatusLabel(status as "ACTIVE" | "EXPIRING_SOON" | "EXPIRED");
+  if (status === "EXPIRED" || status === "ACTIVE" || status === "EXPIRING_SOON") {
+    return endDate ? `${label} · ends ${formatDate(endDate)}` : label;
+  }
+  return label;
+}
+
 function ResultDetails({ item }: { item: SearchResultItem }) {
+  if (item.type === "ADJUSTMENT") {
+    return <div className="mt-2 grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4">
+      <Field label="Reference" value={item.adjustmentReference} />
+      <Field label="Action" value={item.adjustmentAction === "STOCK_IN" ? "Stock In" : "Stock Out"} />
+      <Field label="Reason" value={item.adjustmentReason} />
+      <Field label="Source" value={item.adjustmentSource} />
+      <Field label="Products" value={formatQuantity(item.totalProducts)} />
+      <Field label="Quantity" value={formatQuantity(item.totalQuantity)} />
+      <Field label="Created By" value={item.createdBy} />
+      <Field label="Created At" value={formatDateTime(item.uploadedAt)} />
+    </div>;
+  }
+
   if (item.type === "TRADING_PARTNER") {
     return <div className="mt-2 grid grid-cols-3 gap-x-4 gap-y-2">
       <Field label="Name" value={item.tradingPartnerName} />
@@ -64,15 +95,20 @@ function ResultDetails({ item }: { item: SearchResultItem }) {
     <Field label="Purchase Invoice" value={item.currentPurchaseInvoiceNumber} />
     <Field label="Purchase Import Reference" value={item.currentPurchaseBatchNumber} />
     <Field label="Supplier" value={item.supplierName} />
-    <Field label="Purchase Date" value={formatDate(item.purchaseDate)} />
+    <Field label="Purchase Invoice Date" value={formatDate(item.purchaseDate)} />
     <Field label="Purchase Price" value={item.purchasePrice} />
     <Field label="Sales Invoice" value={item.currentSalesInvoiceNumber} />
     <Field label="Sales Import Reference" value={item.currentSalesBatchNumber} />
     <Field label="Customer" value={item.customerName} />
-    <Field label="Sale Date" value={formatDate(item.saleDate)} />
+    <Field label="Sales Invoice Date" value={formatDate(item.saleDate)} />
     <Field label="Sale Price" value={item.salePrice} />
     <Field label={quantity ? "Adjustment Information" : "Return Information"} value="Not Applicable" />
-    {!quantity && <Field label="Warranty" value={item.warranty} />}
+    {!quantity && (
+      <>
+        <Field label="Supplier Warranty" value={warrantySearchLine(item.supplierWarrantyStatus, item.supplierWarrantyEndDate)} />
+        <Field label="Customer Warranty" value={warrantySearchLine(item.customerWarrantyStatus, item.customerWarrantyEndDate)} />
+      </>
+    )}
   </div>;
 }
 
@@ -90,7 +126,7 @@ export function GlobalSearch() {
 
   const { data, isError, isFetching } = useQuery({
     queryKey: ["global-search", debounced],
-    queryFn: () => searchService.search(debounced),
+    queryFn: ({ signal }) => searchService.search(debounced, signal),
     enabled: debounced.length >= 2,
   });
 
@@ -116,7 +152,7 @@ export function GlobalSearch() {
     <input
       type="search"
       aria-label="Global search"
-      placeholder="Search IMEI, product, invoice, batch, partner..."
+      placeholder="Search IMEI, product, adjustment, invoice, batch, partner..."
       value={term}
       onChange={(event) => { setTerm(event.target.value); setOpen(true); }}
       onFocus={() => setOpen(true)}

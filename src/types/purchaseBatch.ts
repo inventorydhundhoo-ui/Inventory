@@ -17,10 +17,14 @@ export interface PurchaseBatch {
   previousReferences: string[];
   importReportIds: string[];
   lastUploadAt: string;
-  errorFilePath: string | null;
+  hasErrorFile: boolean;
   uploadedAt: string;
   productKey: string | null;
   returnEvents?: import("./returns").PurchaseReturnEvent[];
+  warrantyUpdatedCount?: number;
+  warrantyTotalCount?: number;
+  warrantyStatus?: "PENDING" | "PARTIAL" | "COMPLETED" | "NOT_APPLICABLE";
+  warrantyDurationConfiguredCount?: number;
 }
 
 export interface ImportReport {
@@ -34,8 +38,8 @@ export interface ImportReport {
   totalRows: number;
   successfulRows: number;
   errorRows: number;
-  originalFilePath: string | null;
-  errorFilePath: string | null;
+  hasSourceFile: boolean;
+  hasErrorFile: boolean;
   invoiceReferenceAtUpload: string | null;
   currentBatchNumber: string | null;
   currentInvoiceNumber: string | null;

@@ -18,8 +18,12 @@ export interface SalesBatch {
   importedRecords: number;
   failedRecords: number;
   uploadedAt: string;
-  errorFilePath: string | null;
+  hasErrorFile: boolean;
   returnEvents?: import("./returns").SalesReturnEvent[];
+  warrantyUpdatedCount?: number;
+  warrantyTotalCount?: number;
+  warrantyDurationConfiguredCount?: number;
+  warrantyStatus?: "PENDING" | "PARTIAL" | "COMPLETED" | "NOT_APPLICABLE";
 }
 
 export interface StockShortageRow {
@@ -35,4 +39,7 @@ export interface StockShortageRow {
 export interface SalesImportResult {
   batch: SalesBatch | null;
   stockShortages: StockShortageRow[];
+  missingWarrantyCount: number;
+  missingWarrantyImeis: string[];
+  canContinue: boolean;
 }

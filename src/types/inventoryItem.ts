@@ -65,3 +65,10 @@ export interface InventoryFilters {
   salesBatchId?: string;
   search?: string;
 }
+
+/** Inventory Overview (View 1) — left panel. One row per active category. */
+export interface InventoryCategorySummary {
+  categoryId: string;
+  categoryName: string;
+  availableQuantity: number;
+}

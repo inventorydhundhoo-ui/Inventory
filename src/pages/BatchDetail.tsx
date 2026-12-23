@@ -1,41 +1,82 @@
-import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { useParams, Link } from "react-router-dom";
+import { memo, useCallback, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useParams, useNavigate } from "react-router-dom";
 import { AppLayout } from "../components/layout/AppLayout";
 import { purchaseService } from "../services/purchaseService";
+import { warrantyService } from "../services/warrantyService";
 import { deletionService } from "../services/deletionService";
 import { useInvalidateInventoryQueries } from "../hooks/useInvalidateInventoryQueries";
 import { DeleteImportDialog } from "../components/deletion/DeleteImportDialog";
 import { DeletionSuccessBanner } from "../components/deletion/DeletionSuccessBanner";
 import { QuantityDeleteDialog } from "../components/deletion/QuantityDeleteDialog";
 import type { DeletionResult } from "../types/deletion";
-import { displayValue, formatDateTime, formatQuantity, formatStatus, statusClass } from "../lib/formatters";
+import { displayValue, formatDate, formatQuantity, formatStatus, statusClass } from "../lib/formatters";
+import { CompactBatchHeader } from "../components/batch/CompactBatchHeader";
+import { CollapsibleSection } from "../components/common/CollapsibleSection";
+import { UploadsHistoryTable } from "../components/batch/UploadsHistoryTable";
+import { WarrantySummaryBar } from "../components/warranty/WarrantySummaryBar";
+import { PurchaseWarrantyEditorModal } from "../components/warranty/PurchaseWarrantyEditorModal";
+import { RelatedInvoiceLink } from "../components/batch/RelatedInvoiceLink";
+import { apiErrorMessage } from "../lib/apiError";
+import { useBatchDevices } from "../hooks/useBatchDevices";
+import { BatchDevicesProgress } from "../components/batch/BatchDevicesProgress";
+import { BatchDevicePagination } from "../components/batch/BatchDevicePagination";
 
 export default function BatchDetail() {
   const { batchId } = useParams<{ batchId: string }>();
+  return <BatchDetailContent key={batchId} batchId={batchId} />;
+}
 
-  const { data: batch, isLoading, isError } = useQuery({
+function BatchDetailContent({ batchId }: { batchId?: string }) {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+
+  const { data: summary, isLoading, isError, refetch: refetchSummary } = useQuery({
     queryKey: ["batch-detail", batchId],
     queryFn: () => purchaseService.getBatchDetail(batchId!),
     enabled: !!batchId,
   });
-  const { data: reports = [] } = useQuery({
+  const devicePages = useBatchDevices(["batch-detail", batchId], summary, purchaseService.getBatchDevices);
+  const batch = summary && { ...summary, devices: devicePages.devices };
+  const warranty = useQuery({
+    queryKey: ["batch-detail", batchId, "warranty", summary?.batchId],
+    queryFn: ({ signal }) => purchaseService.getBatchWarranty(summary!.batchId, signal),
+    enabled: summary?.deviceCount != null && summary.warrantyCompletion == null,
+  });
+  const warrantyStatus = warranty.data ?? summary?.warrantyCompletion;
+  const { data: reports = [], isSuccess: reportsLoaded, isLoading: reportsLoading,
+    isError: reportsFailed, refetch: refetchReports } = useQuery({
     queryKey: ["purchase-import-reports", batchId],
     queryFn: () => purchaseService.getImportReports(batchId!), enabled: !!batchId,
   });
 
+  const historyState = { loading: reportsLoading, failed: reportsFailed, retry: () => void refetchReports() };
+  const exportMutation = useMutation({ mutationFn: purchaseService.exportBatchDetail });
   const [deleteReportId, setDeleteReportId] = useState<string | null>(null);
   const [deleteItemIds, setDeleteItemIds] = useState<string[] | null>(null);
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
   const [successResult, setSuccessResult] = useState<DeletionResult | null>(null);
   const [emptyInvoicePrompt, setEmptyInvoicePrompt] = useState(false);
   const [emptyInvoiceConfirmText, setEmptyInvoiceConfirmText] = useState("");
+  const [emptyInvoiceDeleting, setEmptyInvoiceDeleting] = useState(false);
+  const [emptyInvoiceError, setEmptyInvoiceError] = useState<string | null>(null);
+  const [warrantyEditorOpen, setWarrantyEditorOpen] = useState(false);
 
-  const invalidateInventoryQueries = useInvalidateInventoryQueries();
+  const refreshAll = useInvalidateInventoryQueries();
 
-  const refreshAll = () => {
-    invalidateInventoryQueries();
-  };
+  // Scoped invalidation only (never the full inventory refresh) — this can affect every
+  // device on the invoice plus Report -> Warranty and Device History's pending/complete counts.
+  const supplierStartDateMutation = useMutation({
+    mutationFn: ({ startDate, remark }: { startDate: string; remark?: string }) =>
+      warrantyService.setSupplierWarrantyStartDateForBatch(batchId!, startDate, remark),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["batch-detail", batchId] });
+      queryClient.invalidateQueries({ queryKey: ["purchase-batches"] });
+      queryClient.invalidateQueries({ queryKey: ["warranty-monitor"] });
+      queryClient.invalidateQueries({ queryKey: ["device-warranty-history"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboard"] });
+    },
+  });
 
   const handleDeleted = (result: DeletionResult, emptyInvoice: boolean) => {
     setDeleteReportId(null);
@@ -46,13 +87,13 @@ export default function BatchDetail() {
     if (emptyInvoice) setEmptyInvoicePrompt(true);
   };
 
-  const toggleSelected = (id: string) => {
+  const toggleSelected = useCallback((id: string) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
       if (next.has(id)) next.delete(id); else next.add(id);
       return next;
     });
-  };
+  }, []);
 
   const [quantityDeleteTarget, setQuantityDeleteTarget] = useState<{ productKey: string; label: string; available: number } | null>(null);
 
@@ -66,6 +107,11 @@ export default function BatchDetail() {
         : new Set(deletableDevices.map((d) => d.id))
     );
   };
+
+  // Split by the reliable backend importType field — WARRANTY_UPDATE never mixes with
+  // normal Purchase uploads (ORIGINAL_IMPORT / ADDITIONAL_IMPORT / DIRECT_ENTRY / ERROR_REUPLOAD / PURCHASE_RETURN).
+  const warrantyReports = reports.filter((r) => r.importType === "WARRANTY_UPDATE");
+  const normalReports = reports.filter((r) => r.importType !== "WARRANTY_UPDATE");
 
   if (isLoading) {
     return (
@@ -87,21 +133,47 @@ export default function BatchDetail() {
 
   return (
     <AppLayout title="Batch Information">
-      <div className="flex justify-between items-start">
-        <div>
-          <Link to="/purchase" className="text-sm font-medium text-gray-700 hover:text-gray-900 hover:underline">
-            ← Back to Purchase
-          </Link>
-          <h2 className="text-2xl font-bold text-gray-900 mt-1">Invoice Batch {batch.batchNumber}</h2>
-        </div>
-        <button
-          onClick={() => purchaseService.exportBatchDetail(batch.batchId)}
-          className="btn-primary"
-        >
-          Export Excel
-        </button>
-      </div>
+      <CompactBatchHeader
+        backTo="/purchase"
+        backLabel="Purchase"
+        batchTypeLabel="Purchase"
+        batchNumber={batch.batchNumber}
+        invoiceStatus={batch.invoiceStatus}
+        actions={
+          <>
+            {reportsLoaded && normalReports.length === 0 && batch.importedRecords === 0 && !emptyInvoicePrompt && (
+              <button type="button" onClick={() => {
+                setEmptyInvoiceConfirmText("");
+                setEmptyInvoicePrompt(true);
+              }} className="text-sm font-medium text-red-700 hover:underline">
+                Delete empty invoice
+              </button>
+            )}
+            <button type="button" onClick={() => exportMutation.mutate(batch.batchId)}
+              disabled={exportMutation.isPending} className="btn-primary text-sm disabled:opacity-50">
+              {exportMutation.isPending ? "Exporting…" : "Export Excel"}
+            </button>
+          </>
+        }
+        metaItems={[
+          { label: "Supplier", value: displayValue(batch.tradingPartnerName) },
+          { label: "Invoice Date", value: formatDate(batch.invoiceDate) },
+          // Invoice No. intentionally omitted here — INVOICE = BATCH, and it's already
+          // shown once in the header title above. Only surface it if it genuinely
+          // diverges from the batch identifier (e.g. a pending/legacy record).
+          ...(batch.invoiceNumber && batch.invoiceNumber !== batch.batchNumber
+            ? [{ label: "Invoice No.", value: displayValue(batch.invoiceNumber, "Pending") }]
+            : []),
+          { label: "Total", value: batch.totalRecords },
+          { label: "Successful", value: <span className="text-green-700">{batch.importedRecords}</span> },
+          { label: "Failed", value: <span className="text-red-600">{batch.failedRecords}</span> },
+          { label: "Uploaded By", value: displayValue(batch.uploadedBy) },
+        ]}
+      />
 
+      {exportMutation.isError && (
+        <p role="alert" className="text-sm text-red-700">{apiErrorMessage(exportMutation.error, "Unable to export this invoice. Please try again.")}</p>
+      )}
       {successResult && (
         <DeletionSuccessBanner result={successResult} onDismiss={() => setSuccessResult(null)} />
       )}
@@ -117,113 +189,96 @@ export default function BatchDetail() {
             placeholder="Type DELETE to continue"
             className="border border-amber-300 rounded px-2 py-1 font-mono text-xs"
           />
+          {emptyInvoiceError && <div className="text-xs text-red-700">{emptyInvoiceError}</div>}
           <div className="flex gap-2">
             <button
               onClick={async () => {
-                await deletionService.deleteEmptyInvoice("PURCHASE", batch.batchId, emptyInvoiceConfirmText.trim());
-                setEmptyInvoicePrompt(false);
-                refreshAll();
+                if (emptyInvoiceDeleting) return;
+                setEmptyInvoiceDeleting(true);
+                setEmptyInvoiceError(null);
+                try {
+                  await deletionService.deleteEmptyInvoice("PURCHASE", batch.batchId, emptyInvoiceConfirmText.trim());
+                  setEmptyInvoicePrompt(false);
+                  queryClient.removeQueries({ queryKey: ["batch-detail", batch.batchId] });
+                  queryClient.invalidateQueries({ queryKey: ["purchase-batches"] });
+                  refreshAll();
+                  navigate("/purchase", { replace: true });
+                } catch (err) {
+                  setEmptyInvoiceError(apiErrorMessage(err, "Failed to delete the empty invoice."));
+                } finally {
+                  setEmptyInvoiceDeleting(false);
+                }
               }}
-              disabled={emptyInvoiceConfirmText.trim() !== "DELETE"}
+              disabled={emptyInvoiceConfirmText.trim() !== "DELETE" || emptyInvoiceDeleting}
               className="text-xs bg-red-600 text-white px-3 py-1.5 rounded disabled:opacity-40"
             >
-              Delete Empty Invoice
+              {emptyInvoiceDeleting ? "Deleting..." : "Delete Empty Invoice"}
             </button>
-            <button onClick={() => setEmptyInvoicePrompt(false)} className="text-xs border border-gray-300 px-3 py-1.5 rounded">
+            <button
+              onClick={() => { setEmptyInvoicePrompt(false); setEmptyInvoiceError(null); }}
+              disabled={emptyInvoiceDeleting}
+              className="text-xs border border-gray-300 px-3 py-1.5 rounded disabled:opacity-40"
+            >
               Keep It
             </button>
           </div>
         </div>
       )}
 
-      <div className="bg-white border border-gray-200 rounded-lg shadow-sm overflow-hidden">
-        <div className="px-6 py-4 border-b border-gray-200"><h3 className="font-semibold">Uploaded Excel Reports</h3></div>
-        <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr className="bg-gray-50 border-b">
-          <th className="px-4 py-3">File Name</th><th className="px-4 py-3">Upload Type</th><th className="px-4 py-3">Uploaded On</th><th className="px-4 py-3">Successful</th><th className="px-4 py-3">Errors</th><th className="px-4 py-3">Status</th><th className="px-4 py-3">Actions</th>
-        </tr></thead><tbody className="divide-y">{reports.map((report) => <tr key={report.id}>
-          <td className="px-4 py-3"><div>{displayValue(report.originalFileName, "Direct entry")}</div><div className="text-xs text-gray-500">Uploaded under {displayValue(report.invoiceReferenceAtUpload)} · Current {batch.batchNumber}</div></td><td className="px-4 py-3">{formatStatus(report.importType)}</td><td className="px-4 py-3">{formatDateTime(report.uploadedAt)}</td><td className="px-4 py-3">{report.successfulRows}</td><td className="px-4 py-3">{report.errorRows}</td><td className="px-4 py-3">{formatStatus(report.status)}</td>
-          <td className="px-4 py-3">
-            {report.originalFilePath ? (
-              <div className="flex gap-3 items-center">
-                <a href={deletionService.fileUrl(report.id)} target="_blank" rel="noreferrer" className="text-gray-700 hover:underline">View</a>
-                <a href={deletionService.fileUrl(report.id)} className="text-gray-700 hover:underline">Download</a>
-                <button onClick={() => setDeleteReportId(report.id)} className="text-red-600 font-medium hover:underline">Delete Excel</button>
-              </div>
-            ) : (
-              <button onClick={() => setDeleteReportId(report.id)} className="text-red-600 font-medium hover:underline">Delete</button>
-            )}
-          </td>
-        </tr>)}</tbody></table></div>
+      <div className="space-y-2">
+        {warrantyStatus ? <WarrantySummaryBar
+          title="Supplier Warranty"
+          status={warrantyStatus}
+          warrantyType="SUPPLIER"
+          invoiceNumber={batch.invoiceNumber}
+          partnerName={batch.tradingPartnerName}
+          warrantyReports={warrantyReports}
+          historyState={historyState}
+          currentBatchNumber={batch.batchNumber}
+          onEditWarrantyOnline={() => setWarrantyEditorOpen(true)}
+          onSaveStartDate={(startDate, remark) => supplierStartDateMutation.mutateAsync({ startDate, remark })}
+        /> : warranty.isError ? (
+          <button type="button" className="text-sm underline" onClick={() => void warranty.refetch()}>
+            Retry loading warranty information
+          </button>
+        ) : <div role="status" className="text-sm text-gray-500">Loading warranty information…</div>}
       </div>
 
-      {/* Batch Summary */}
-      <div className="bg-white border border-gray-200 rounded-lg shadow-sm p-6">
-        <h3 className="font-semibold text-gray-900 mb-4">Batch Summary</h3>
-        <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
-          <div>
-            <div className="text-xs text-gray-400 uppercase">Excel File</div>
-            <div className="text-sm font-medium">{batch.sourceFileName}</div>
-          </div>
-          <div>
-            <div className="text-xs text-gray-400 uppercase">Uploaded Date</div>
-            <div className="text-sm font-medium">
-              {formatDateTime(batch.uploadedAt)}
-            </div>
-          </div>
-          <div>
-            <div className="text-xs text-gray-400 uppercase">Supplier</div>
-            <div className="text-sm font-medium">{displayValue(batch.tradingPartnerName)}</div>
-          </div>
-          <div>
-            <div className="text-xs text-gray-400 uppercase">Uploaded By</div>
-            <div className="text-sm font-medium">{displayValue(batch.uploadedBy)}</div>
-          </div>
-          <div>
-            <div className="text-xs text-gray-400 uppercase">Total Records</div>
-            <div className="text-sm font-medium">{batch.totalRecords}</div>
-          </div>
-          <div>
-            <div className="text-xs text-gray-400 uppercase">Successful</div>
-            <div className="text-sm font-medium text-green-700">{batch.importedRecords}</div>
-          </div>
-          <div>
-            <div className="text-xs text-gray-400 uppercase">Failed</div>
-            <div className="text-sm font-medium text-red-600">{batch.failedRecords}</div>
-          </div>
-        </div>
-        {batch.remark && <div className="mt-4 rounded-lg bg-amber-50 px-4 py-3 text-sm text-amber-800">{batch.remark}</div>}
-        {(batch.previousReferences?.length ?? 0) > 0 && <div className="mt-3 text-sm text-gray-600">Previous references: {batch.previousReferences.join(", ")}</div>}
-      </div>
+      {warrantyEditorOpen && (
+        <PurchaseWarrantyEditorModal batchId={batch.batchId} onClose={() => setWarrantyEditorOpen(false)} />
+      )}
 
-      {/* Invoice Details */}
-      <div className="bg-white border border-gray-200 rounded-lg shadow-sm p-6">
-        <h3 className="font-semibold text-gray-900 mb-4">Invoice Details</h3>
-        <div className="grid grid-cols-2 gap-4">
-          <div>
-            <div className="text-xs text-gray-400 uppercase">Purchase Invoice Number</div>
-            <div className="text-sm font-medium">{displayValue(batch.invoiceNumber, "Pending")}</div>
-          </div>
-          <div>
-            <div className="text-xs text-gray-400 uppercase">Status</div>
-            <span
-              className={`inline-block mt-1 px-2 py-1 rounded-full text-xs font-semibold ${
-                batch.invoiceStatus === "UPLOADED"
-                  ? "bg-green-50 text-green-700"
-                  : "bg-amber-50 text-amber-700"
-              }`}
-            >
-              {formatStatus(batch.invoiceStatus)}
-            </span>
-          </div>
+      <CollapsibleSection title={reportsLoaded ? `Purchase Uploads (${normalReports.length})` : "Purchase Uploads"}>
+        {batch.importedRecords === 0 && normalReports.length > 0 && (
+          <p className="mb-2 text-sm text-gray-600">Delete the remaining uploads to delete this empty invoice.</p>
+        )}
+        <UploadsHistoryTable
+          reports={normalReports}
+          historyState={historyState}
+          currentBatchNumber={batch.batchNumber}
+          variant="normal"
+          onDeleteReport={(id) => setDeleteReportId(id)}
+        />
+      </CollapsibleSection>
+
+      {(batch.remark || (batch.previousReferences?.length ?? 0) > 0) && (
+        <div className="text-xs text-gray-600 px-1 space-y-1">
+          {batch.remark && <div className="rounded-lg bg-amber-50 px-3 py-2 text-amber-800">{batch.remark}</div>}
+          {(batch.previousReferences?.length ?? 0) > 0 && (
+            <div>Previous references: {batch.previousReferences.join(", ")}</div>
+          )}
         </div>
-      </div>
+      )}
 
       {/* Serialized devices */}
+      <BatchDevicesProgress loaded={batch.devices.length} total={devicePages.total}
+        complete={devicePages.complete} failed={devicePages.failed}
+        onRetry={() => { void refetchSummary(); void devicePages.retry(); }} />
       {batch.devices.length > 0 && (
         <div className="bg-white border border-gray-200 rounded-lg shadow-sm overflow-hidden">
-          <div className="px-6 py-4 border-b border-gray-200 flex items-center justify-between">
+          <div className="px-6 py-4 border-b border-gray-200 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <h3 className="font-semibold text-gray-900">Devices in This Batch</h3>
-            <div className="flex items-center gap-3">
+            <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
               {selectedIds.size > 0 && (
                 <span className="text-xs text-gray-500">
                   {selectedIds.size} deletable products selected
@@ -233,7 +288,7 @@ export default function BatchDetail() {
               {selectedIds.size > 0 && (
                 <button
                   onClick={() => setDeleteItemIds(Array.from(selectedIds))}
-                  className="text-xs bg-red-600 text-white px-3 py-1.5 rounded font-semibold hover:bg-red-700"
+                  className="text-xs bg-red-600 text-white px-3 py-1.5 rounded font-semibold hover:bg-red-700 self-start sm:self-auto"
                 >
                   Delete Selected Products
                 </button>
@@ -247,67 +302,30 @@ export default function BatchDetail() {
                   <th className="px-4 py-3 w-8">
                     <input
                       type="checkbox"
+                      aria-label="Select all eligible devices"
+                      disabled={!devicePages.complete}
                       checked={selectedIds.size === deletableDevices.length && deletableDevices.length > 0}
                       onChange={toggleSelectAll}
                     />
                   </th>
-                  <th className="px-6 py-3 text-xs text-gray-400 uppercase">Product</th>
                   <th className="px-6 py-3 text-xs text-gray-400 uppercase">Category</th>
+                  <th className="px-6 py-3 text-xs text-gray-400 uppercase">Manufacturer</th>
+                  <th className="px-6 py-3 text-xs text-gray-400 uppercase">Product</th>
                   <th className="px-6 py-3 text-xs text-gray-400 uppercase">IMEI/Serial Number</th>
                   <th className="px-6 py-3 text-xs text-gray-400 uppercase">Status</th>
-                  <th className="px-6 py-3 text-xs text-gray-400 uppercase">Sold To</th>
+                  <th className="px-6 py-3 text-xs text-gray-400 uppercase">Sales Invoice</th>
                   <th className="px-6 py-3 text-xs text-gray-400 uppercase text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-gray-100">
-                {batch.devices.map((d) => {
-                  const sold = d.status !== "AVAILABLE";
-                  return (
-                    <tr key={d.id} className={`hover:bg-gray-50 ${sold ? "opacity-70" : ""}`}>
-                      <td className="px-4 py-3">
-                        <input
-                          type="checkbox"
-                          checked={selectedIds.has(d.id)}
-                          disabled={sold}
-                          title={sold ? "This product is sold. Delete its Sales transaction first." : undefined}
-                          onChange={() => toggleSelected(d.id)}
-                        />
-                      </td>
-                      <td className="px-6 py-3 text-sm">{d.manufacturer} {d.modelVersion}</td>
-                      <td className="px-6 py-3 text-sm text-gray-500">{d.productCategoryName}</td>
-                      <td className="px-6 py-3 font-mono text-sm">{d.imeiOrSerialNumber}</td>
-                      <td className="px-6 py-3 text-sm">
-                        <span
-                          className={`px-2 py-1 rounded-full text-xs font-semibold ${
-                            d.status === "AVAILABLE"
-                              ? "bg-green-50 text-green-700"
-                              : statusClass(d.status)
-                          }`}
-                        >
-                          {formatStatus(d.status)}
-                        </span>
-                      </td>
-                      <td className="px-6 py-3 text-sm">{displayValue(d.saleTradingPartnerName)}</td>
-                      <td className="px-6 py-3 text-right">
-                        {sold ? (
-                          <span
-                            title="This product is sold. Delete its Sales transaction first."
-                            className="text-xs text-gray-400 inline-flex items-center gap-1 cursor-not-allowed"
-                          >
-                            🔒 Delete
-                          </span>
-                        ) : (
-                          <button onClick={() => setDeleteItemIds([d.id])} className="text-xs text-red-600 hover:underline">
-                            Delete
-                          </button>
-                        )}
-                      </td>
-                    </tr>
-                  );
-                })}
+                {devicePages.visibleDevices.map((d) => (
+                  <DeviceRow key={d.id} d={d} selected={selectedIds.has(d.id)}
+                    onToggle={toggleSelected} onDelete={setDeleteItemIds} />
+                ))}
               </tbody>
             </table>
           </div>
+          <BatchDevicePagination pages={devicePages} />
         </div>
       )}
 
@@ -386,3 +404,61 @@ export default function BatchDetail() {
     </AppLayout>
   );
 }
+
+const DeviceRow = memo(function DeviceRow({ d, selected, onToggle, onDelete }: {
+  d: import("../types/batchDetail").BatchDeviceRow;
+  selected: boolean;
+  onToggle: (id: string) => void;
+  onDelete: (ids: string[]) => void;
+}) {
+  const sold = d.status !== "AVAILABLE";
+  return (
+    <tr className={`hover:bg-gray-50 ${sold ? "opacity-70" : ""}`}>
+      <td className="px-4 py-3">
+        <input
+          type="checkbox"
+          checked={selected}
+          disabled={sold}
+          title={sold ? "This product is sold. Delete its Sales transaction first." : undefined}
+          onChange={() => onToggle(d.id)}
+        />
+      </td>
+      <td className="px-6 py-3 text-sm text-gray-500">{d.productCategoryName}</td>
+      <td className="px-6 py-3 text-sm">{displayValue(d.manufacturer)}</td>
+      <td className="px-6 py-3 text-sm">{displayValue(d.modelVersion)}</td>
+      <td className="px-6 py-3 font-mono text-sm">{d.imeiOrSerialNumber}</td>
+      <td className="px-6 py-3 text-sm">
+        <span
+          className={`px-2 py-1 rounded-full text-xs font-semibold ${
+            d.status === "AVAILABLE"
+              ? "bg-green-50 text-green-700"
+              : statusClass(d.status)
+          }`}
+        >
+          {formatStatus(d.status)}
+        </span>
+      </td>
+      <td className="px-6 py-3 text-sm">
+        <RelatedInvoiceLink
+          batchType="sales"
+          batchId={d.salesBatchId}
+          invoiceNumber={d.currentSalesInvoiceNumber}
+        />
+      </td>
+      <td className="px-6 py-3 text-right">
+        {sold ? (
+          <span
+            title="This product is sold. Delete its Sales transaction first."
+            className="text-xs text-gray-400 inline-flex items-center gap-1 cursor-not-allowed"
+          >
+            🔒 Delete
+          </span>
+        ) : (
+          <button onClick={() => onDelete([d.id])} className="text-xs text-red-600 hover:underline">
+            Delete
+          </button>
+        )}
+      </td>
+    </tr>
+  );
+});

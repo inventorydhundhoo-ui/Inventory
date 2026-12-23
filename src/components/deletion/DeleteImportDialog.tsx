@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { deletionService } from "../../services/deletionService";
+import { apiErrorMessage } from "../../lib/apiError";
 import type { DeletionPreview, DeletionResult, PurchaseExcelBlocked, PurchaseItemBlocked } from "../../types/deletion";
 import { PurchaseItemBlockedDialog } from "./PurchaseItemBlockedDialog";
 import { PurchaseExcelBlockedDialog } from "./PurchaseExcelBlockedDialog";
@@ -46,8 +47,8 @@ export function DeleteImportDialog({ batchType, batchId, reportId, inventoryItem
           ? await deletionService.previewImportDeletion(batchType, reportId)
           : await deletionService.previewProductsDeletion(batchType, batchId, inventoryItemIds ?? []);
         if (!cancelled) setPreview(p);
-      } catch (err: any) {
-        if (!cancelled) setError(err?.response?.data?.error ?? "Unable to load deletion preview.");
+      } catch (err: unknown) {
+        if (!cancelled) setError(apiErrorMessage(err, "Unable to load deletion preview."));
       } finally {
         if (!cancelled) setLoadingPreview(false);
       }
@@ -76,12 +77,12 @@ export function DeleteImportDialog({ batchType, batchId, reportId, inventoryItem
         ? await deletionService.deleteImport(batchType, reportId, confirmText.trim())
         : await deletionService.deleteProducts(batchType, batchId, inventoryItemIds ?? [], confirmText.trim());
       onDeleted(result, result.invoiceNowEmpty);
-    } catch (err: any) {
+    } catch (err: unknown) {
       setDeleting(false);
-      const data = err?.response?.data;
+      const data = (err as { response?: { data?: { code?: string } } } | undefined)?.response?.data;
       if (data?.code === "PURCHASE_ITEM_HAS_ACTIVE_SALE") setItemBlocked(data as PurchaseItemBlocked);
       else if (data?.code === "PURCHASE_EXCEL_HAS_SOLD_PRODUCTS") setExcelBlocked(data as PurchaseExcelBlocked);
-      else setError(data?.error ?? "Deletion failed. Nothing was removed.");
+      else setError(apiErrorMessage(err, "Deletion could not be confirmed. Refresh the invoice before retrying."));
     }
   };
 
@@ -97,10 +98,10 @@ export function DeleteImportDialog({ batchType, batchId, reportId, inventoryItem
           try {
             const result = await deletionService.deleteProducts(batchType, batchId, ids, "DELETE");
             onDeleted(result, false);
-          } catch (err: any) {
+          } catch (err: unknown) {
             setDeleting(false);
             setExcelBlocked(null);
-            setError(err?.response?.data?.error ?? "Deletion failed.");
+            setError(apiErrorMessage(err, "Deletion failed."));
           }
         }}
       />
@@ -197,14 +198,14 @@ export function DeleteImportDialog({ batchType, batchId, reportId, inventoryItem
               />
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
-              <button onClick={onClose} className="px-4 py-2 rounded-lg border border-gray-300 text-gray-600 hover:bg-gray-50">
+            <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
+              <button onClick={onClose} className="w-full sm:w-auto px-4 py-2 rounded-lg border border-gray-300 text-gray-600 hover:bg-gray-50">
                 Cancel
               </button>
               <button
                 onClick={handleDelete}
                 disabled={!canDelete}
-                className="px-4 py-2 rounded-lg bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-40"
+                className="w-full sm:w-auto px-4 py-2 rounded-lg bg-red-600 text-white font-semibold hover:bg-red-700 disabled:opacity-40"
               >
                 Delete Permanently
               </button>

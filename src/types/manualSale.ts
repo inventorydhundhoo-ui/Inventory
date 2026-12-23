@@ -8,6 +8,15 @@ export interface SelectedDevice {
   purchaseInvoiceNumber?: string | null;
 }
 
+export interface ManualSaleDevice {
+  id: string;
+  imeiOrSerialNumber: string;
+  currentPurchaseInvoiceNumber: string | null;
+  purchaseTradingPartnerName: string | null;
+  warranty: string | null;
+  supplierWarrantyEndDate: string | null;
+}
+
 export interface ManualSaleLine {
   productCategoryId: string;
   productCategoryName: string;
@@ -28,7 +37,7 @@ export interface ManualSaleLine {
 export interface ManualSalePayload {
   tradingPartnerId: string;
   invoiceNumber?: string;
-  saleDate?: string; // yyyy-MM-dd
+  invoiceDate: string; // yyyy-MM-dd — the single canonical Sales Invoice Date (Phase 1)
   remark?: string;
   lines: {
     productCategoryId: string;

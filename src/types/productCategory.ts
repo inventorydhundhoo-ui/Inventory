@@ -1,6 +1,8 @@
 export interface CategoryModel {
   id: string;
   name: string;
+  /** Low-stock threshold for this exact model — the single source of truth for stock status. */
+  lowStockThreshold: number | null;
 }
 
 export interface CategoryManufacturer {
@@ -16,8 +18,6 @@ export interface ProductCategory {
   manufacturers: CategoryManufacturer[];
   manufacturersCount: number;
   modelsCount: number;
-  defaultWarrantyMonths: number | null;
-  lowStockThreshold: number | null;
   imeiRequired: boolean;
   active: boolean;
   /** true when this category has no manufacturers, or any manufacturer has zero models —
@@ -33,6 +33,8 @@ export interface ModelPayload {
   /** Include the existing id when editing a model so the rename preserves its identity. Omit for a new model. */
   id?: string;
   name: string;
+  /** Required, >= 0 — belongs to this exact Category+Manufacturer+Model. */
+  lowStockThreshold?: number;
 }
 
 export interface ManufacturerPayload {
@@ -46,7 +48,5 @@ export interface ProductCategoryPayload {
   name: string;
   description?: string;
   manufacturers: ManufacturerPayload[];
-  defaultWarrantyMonths?: number;
-  lowStockThreshold: number;
   imeiRequired: boolean;
 }

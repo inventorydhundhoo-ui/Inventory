@@ -7,6 +7,7 @@ export default function Settings() {
   const queryClient = useQueryClient();
   const [form, setForm] = useState<Partial<CompanySettings> | null>(null);
   const [saved, setSaved] = useState(false);
+  const [validationError, setValidationError] = useState("");
 
   const { data, isLoading } = useQuery({
     queryKey: ["settings"],
@@ -28,7 +29,13 @@ export default function Settings() {
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (form) updateMutation.mutate(form);
+    const timeline = form?.returnRevertTimelineDays ?? 3;
+    if (!Number.isInteger(timeline) || timeline < 0 || timeline > 30) {
+      setValidationError("Return Revert Timeline must be a whole number from 0 to 30 days.");
+      return;
+    }
+    setValidationError("");
+    if (form) updateMutation.mutate({ ...form, returnRevertTimelineDays: timeline });
   };
 
   if (isLoading || !form) {
@@ -52,6 +59,8 @@ export default function Settings() {
             Settings saved.
           </div>
         )}
+        {validationError ? <div role="alert" className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-700">{validationError}</div> : null}
+        {updateMutation.isError ? <div role="alert" className="rounded-lg bg-red-50 px-4 py-2 text-sm text-red-700">Settings could not be saved. Try again.</div> : null}
 
         <div className="bg-white border border-gray-200 rounded-lg shadow-sm p-6 space-y-4">
           <h3 className="font-semibold text-gray-900">Company Information</h3>
@@ -76,7 +85,7 @@ export default function Settings() {
             />
           </div>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div>
               <label className="block text-sm font-medium mb-1">Contact Number</label>
               <input
@@ -85,6 +94,14 @@ export default function Settings() {
                 onChange={(e) => setForm({ ...form, contactNumber: e.target.value })}
                 className="w-full border border-gray-300 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-[#D3D3D3]"
               />
+            </div>
+            <div>
+              <label className="block text-sm font-medium mb-1" htmlFor="return-revert-days">Return Revert Timeline (Days)</label>
+              <input id="return-revert-days" type="number" min={0} max={30} step={1}
+                value={form.returnRevertTimelineDays ?? 3}
+                onChange={(e) => setForm({ ...form, returnRevertTimelineDays: Number(e.target.value) })}
+                className="w-full border border-gray-300 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-[#D3D3D3]" />
+              <p className="mt-1 text-xs text-gray-500">0 confirms new Returns immediately; they cannot be reverted. Changes affect new Returns only.</p>
             </div>
             <div>
               <label className="block text-sm font-medium mb-1">Email</label>
@@ -109,9 +126,59 @@ export default function Settings() {
         </div>
 
         <div className="bg-white border border-gray-200 rounded-lg shadow-sm p-6 space-y-4">
+          <h3 className="font-semibold text-gray-900">Partner Portal / Customer Support</h3>
+          <p className="text-sm text-gray-500">
+            Shown to Trading Partners on their portal sidebar. Leave blank to hide.
+          </p>
+
+          <div>
+            <label className="block text-sm font-medium mb-1">Greeting Message</label>
+            <textarea
+              value={form.partnerGreetingMessage ?? ""}
+              onChange={(e) => setForm({ ...form, partnerGreetingMessage: e.target.value })}
+              rows={3}
+              placeholder="Welcome back! We're happy to have you with us."
+              className="w-full border border-gray-300 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-[#D3D3D3]"
+            />
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+            <div>
+              <label className="block text-sm font-medium mb-1">Support Email</label>
+              <input
+                type="email"
+                value={form.partnerSupportEmail ?? ""}
+                onChange={(e) => setForm({ ...form, partnerSupportEmail: e.target.value })}
+                className="w-full border border-gray-300 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-[#D3D3D3]"
+              />
+            </div>
+            <div>
+              <label className="block text-sm font-medium mb-1">Support Contact Number</label>
+              <input
+                type="tel"
+                value={form.partnerSupportPhone ?? ""}
+                onChange={(e) => setForm({ ...form, partnerSupportPhone: e.target.value })}
+                className="w-full border border-gray-300 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-[#D3D3D3]"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-sm font-medium mb-1">Support Address</label>
+            <textarea
+              value={form.partnerSupportAddress ?? ""}
+              onChange={(e) => setForm({ ...form, partnerSupportAddress: e.target.value })}
+              rows={3}
+              placeholder={"Dhundhoo Pvt Ltd\nM. Example Building\nMale', Maldives"}
+              className="w-full border border-gray-300 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-[#D3D3D3]"
+            />
+          </div>
+        </div>
+
+        <div className="bg-white border border-gray-200 rounded-lg shadow-sm p-6 space-y-4">
           <h3 className="font-semibold text-gray-900">System Preferences</h3>
 
-          <div className="grid grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
             <div>
               <label className="block text-sm font-medium mb-1">Date Format</label>
               <select
@@ -134,30 +201,7 @@ export default function Settings() {
                 <option value="XLSX">Excel (.xlsx)</option>
               </select>
             </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-sm font-medium mb-1">Default Warranty (months)</label>
-              <input
-                type="number"
-                min={0}
-                value={form.defaultWarrantyMonths ?? 12}
-                onChange={(e) => setForm({ ...form, defaultWarrantyMonths: Number(e.target.value) })}
-                className="w-full border border-gray-300 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-[#D3D3D3]"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium mb-1">Low Stock Threshold</label>
-              <input
-                type="number"
-                min={0}
-                value={form.lowStockThreshold ?? 10}
-                onChange={(e) => setForm({ ...form, lowStockThreshold: Number(e.target.value) })}
-                className="w-full border border-gray-300 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-[#D3D3D3]"
-              />
-            </div>
-          </div>
+                    </div>
         </div>
 
         <button

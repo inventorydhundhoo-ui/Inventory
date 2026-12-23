@@ -1,9 +1,18 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useSearchParams } from "react-router-dom";
 import { AppLayout } from "../components/layout/AppLayout";
+import { apiErrorMessage } from "../lib/apiError";
 import { tradingPartnerService } from "../services/tradingPartnerService";
-import type { TradingPartnerPayload } from "../types/tradingPartner";
+import type { TemporaryPasswordRequest, TradingPartner, TradingPartnerPayload } from "../types/tradingPartner";
+import {
+  TemporaryCredentialModal,
+  type CredentialOperation,
+} from "../components/tradingPartner/TemporaryCredentialModal";
+import {
+  OneTimeCredentialModal,
+  type OneTimeCredential,
+} from "../components/tradingPartner/OneTimeCredentialModal";
 
 const emptyForm: TradingPartnerPayload = {
   name: "",
@@ -28,8 +37,17 @@ export default function TradingPartners() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [search, setSearch] = useState(searchParam);
+  const [credentialOperation, setCredentialOperation] = useState<{
+    partner: TradingPartner;
+    operation: CredentialOperation;
+  } | null>(null);
+  const [credentialSubmitting, setCredentialSubmitting] = useState(false);
+  const credentialSubmittingRef = useRef(false);
+  const [credentialError, setCredentialError] = useState("");
+  const [issuedCredential, setIssuedCredential] = useState<OneTimeCredential | null>(null);
 
   useEffect(() => setSearch(searchParam), [searchParam]);
+  useEffect(() => () => setIssuedCredential(null), []);
 
   const { data: partners, isLoading } = useQuery({
     queryKey: ["trading-partners"],
@@ -62,6 +80,11 @@ export default function TradingPartners() {
 
   const toggleMutation = useMutation({
     mutationFn: tradingPartnerService.toggleStatus,
+    onSuccess: invalidate,
+  });
+
+  const revokeAccessMutation = useMutation({
+    mutationFn: tradingPartnerService.revokeAccess,
     onSuccess: invalidate,
   });
 
@@ -103,6 +126,39 @@ export default function TradingPartners() {
     setForm(emptyForm);
     setEditingId(null);
     setError("");
+  };
+
+  const openCredentialOperation = (partner: TradingPartner, operation: CredentialOperation) => {
+    setIssuedCredential(null);
+    setCredentialError("");
+    setCredentialOperation({ partner, operation });
+  };
+
+  const issueCredential = async (request: TemporaryPasswordRequest) => {
+    if (!credentialOperation || credentialSubmittingRef.current) return;
+    credentialSubmittingRef.current = true;
+    setCredentialSubmitting(true);
+    setCredentialError("");
+    try {
+      const response = credentialOperation.operation === "allow"
+        ? await tradingPartnerService.allowAccess(credentialOperation.partner.id, request)
+        : await tradingPartnerService.resetTemporaryPassword(credentialOperation.partner.id, request);
+      if (!response.passwordIssued || !response.temporaryPassword) {
+        throw new Error("The server did not return the one-time password.");
+      }
+      setIssuedCredential({
+        customerName: response.partner.name,
+        username: response.username,
+        temporaryPassword: response.temporaryPassword,
+      });
+      setCredentialOperation(null);
+      await invalidate();
+    } catch (requestError: unknown) {
+      setCredentialError(apiErrorMessage(requestError, "Unable to issue customer credentials."));
+    } finally {
+      credentialSubmittingRef.current = false;
+      setCredentialSubmitting(false);
+    }
   };
 
   const filtered = partners?.filter(
@@ -169,9 +225,10 @@ export default function TradingPartners() {
             </div>
 
             <div>
-              <label className="block text-sm font-medium mb-1">Email</label>
+              <label className="block text-sm font-medium mb-1">Email *</label>
               <input
                 type="email"
+                required
                 value={form.email}
                 onChange={(e) => setForm({ ...form, email: e.target.value })}
                 className="w-full border border-gray-300 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-[#D3D3D3]"
@@ -282,27 +339,28 @@ export default function TradingPartners() {
 
           <div className="bg-white border border-gray-200 rounded-lg shadow-sm overflow-hidden">
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
+              <table className="w-full min-w-[54rem] text-left border-collapse">
                 <thead>
                   <tr className="border-b border-gray-200 bg-gray-50">
                     <th className="px-6 py-3 text-xs text-gray-400 uppercase">Name</th>
                     <th className="px-6 py-3 text-xs text-gray-400 uppercase">Mobile</th>
                     <th className="px-6 py-3 text-xs text-gray-400 uppercase">City</th>
                     <th className="px-6 py-3 text-xs text-gray-400 uppercase">Status</th>
+                    <th className="px-6 py-3 text-xs text-gray-400 uppercase">Access</th>
                     <th className="px-6 py-3 text-xs text-gray-400 uppercase text-right">Actions</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-gray-100">
                   {isLoading && (
                     <tr>
-                      <td colSpan={5} className="px-6 py-6 text-center text-gray-400">
+                      <td colSpan={6} className="px-6 py-6 text-center text-gray-400">
                         Loading...
                       </td>
                     </tr>
                   )}
                   {!isLoading && filtered?.length === 0 && (
                     <tr>
-                      <td colSpan={5} className="px-6 py-6 text-center text-gray-400">
+                      <td colSpan={6} className="px-6 py-6 text-center text-gray-400">
                         No trading partners yet.
                       </td>
                     </tr>
@@ -328,6 +386,51 @@ export default function TradingPartners() {
                         >
                           {p.status === "ACTIVE" ? "Active" : "Inactive"}
                         </button>
+                      </td>
+                      <td className="px-6 py-4 text-sm">
+                        <span
+                          className={`px-2 py-1 rounded-full text-xs font-semibold ${
+                            p.accessStatus === "ALLOWED"
+                              ? "bg-green-50 text-green-700"
+                              : p.accessStatus === "PENDING"
+                              ? "bg-yellow-50 text-yellow-700"
+                              : "bg-gray-100 text-gray-600"
+                          }`}
+                        >
+                          {p.accessStatus === "ALLOWED"
+                            ? "Allowed"
+                            : p.accessStatus === "PENDING"
+                            ? "Pending"
+                            : "Not Allowed"}
+                        </span>
+                        {p.accessRemark && (
+                          <div className="text-xs text-gray-400 mt-1">{p.accessRemark}</div>
+                        )}
+                        <div className="mt-1">
+                          {p.accessStatus === "ALLOWED" ? (
+                            <div className="flex flex-col items-start gap-1">
+                              <button
+                                onClick={() => openCredentialOperation(p, "reset")}
+                                className="text-xs text-slate-700 hover:underline"
+                              >
+                                Reset Temporary Password
+                              </button>
+                              <button
+                                onClick={() => revokeAccessMutation.mutate(p.id)}
+                                className="text-xs text-red-600 hover:underline"
+                              >
+                                Revoke Access
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              onClick={() => openCredentialOperation(p, "allow")}
+                              className="text-xs text-[#111827] hover:underline"
+                            >
+                              Allow Access
+                            </button>
+                          )}
+                        </div>
                       </td>
                       <td className="px-6 py-4 text-right space-x-2">
                         <button
@@ -355,6 +458,27 @@ export default function TradingPartners() {
           </div>
         </div>
       </div>
+      {credentialOperation && (
+        <TemporaryCredentialModal
+          partner={credentialOperation.partner}
+          operation={credentialOperation.operation}
+          submitting={credentialSubmitting}
+          serverError={credentialError}
+          onCancel={() => {
+            if (!credentialSubmittingRef.current) {
+              setCredentialError("");
+              setCredentialOperation(null);
+            }
+          }}
+          onSubmit={issueCredential}
+        />
+      )}
+      {issuedCredential && (
+        <OneTimeCredentialModal
+          credential={issuedCredential}
+          onClose={() => setIssuedCredential(null)}
+        />
+      )}
     </AppLayout>
   );
 }

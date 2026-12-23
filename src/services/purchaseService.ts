@@ -1,7 +1,14 @@
+import type { ReportPage } from "./reportService";
 import { api } from "../lib/axios";
 import type { PurchaseBatch } from "../types/purchaseBatch";
+import { downloadBlob } from "../lib/download";
 
 export const purchaseService = {
+  getPage: async (page: number, size: number) => {
+    const { data } = await api.get<ReportPage<PurchaseBatch>>("/purchase-batches/page", { params: { page, size } });
+    return data;
+  },
+
   getAll: async (): Promise<PurchaseBatch[]> => {
     const { data } = await api.get<PurchaseBatch[]>("/purchase-batches");
     return data;
@@ -11,24 +18,18 @@ export const purchaseService = {
     file: File,
     tradingPartnerId: string,
     invoiceNumber: string,
-    invoiceDate = ""
+    invoiceDate: string,
+    progressId?: string
   ): Promise<PurchaseBatch> => {
     const formData = new FormData();
     formData.append("file", file);
     formData.append("tradingPartnerId", tradingPartnerId);
     if (invoiceNumber) formData.append("invoiceNumber", invoiceNumber);
-    if (invoiceDate) formData.append("invoiceDate", invoiceDate);
+    formData.append("invoiceDate", invoiceDate);
     const { data } = await api.post<PurchaseBatch>("/purchase-batches/upload", formData, {
+      ...(progressId ? { params: { progressId } } : {}),
       headers: { "Content-Type": "multipart/form-data" },
     });
-    return data;
-  },
-
-  updateInvoiceNumber: async (batchId: string, invoiceNumber: string): Promise<PurchaseBatch> => {
-    const { data } = await api.put<PurchaseBatch>(
-      `/purchase-batches/${batchId}/invoice-number`,
-      { invoiceNumber }
-    );
     return data;
   },
 
@@ -38,9 +39,10 @@ export const purchaseService = {
   },
 
   updateInvoice: async (batchId: string, actualInvoiceNumber: string, invoiceDate?: string, remark?: string): Promise<PurchaseBatch> => {
-    const { data } = await api.put<PurchaseBatch>(`/purchase-batches/${batchId}/invoice`, {
-      actualInvoiceNumber, invoiceDate: invoiceDate || null, remark: remark || null,
-    });
+    const payload: { actualInvoiceNumber: string; invoiceDate?: string; remark?: string } = { actualInvoiceNumber };
+    if (invoiceDate) payload.invoiceDate = invoiceDate;
+    if (remark !== undefined) payload.remark = remark;
+    const { data } = await api.put<PurchaseBatch>(`/purchase-batches/${batchId}/invoice`, payload);
     return data;
   },
 
@@ -51,7 +53,8 @@ export const purchaseService = {
 
   reupload: async (
     batchId: string,
-    file: File
+    file: File,
+    progressId?: string
   ): Promise<{
     batchId: string;
     totalMatched: number;
@@ -62,13 +65,26 @@ export const purchaseService = {
     const formData = new FormData();
     formData.append("file", file);
     const { data } = await api.post(`/purchase-batches/${batchId}/reupload`, formData, {
+      ...(progressId ? { params: { progressId } } : {}),
       headers: { "Content-Type": "multipart/form-data" },
     });
     return data;
   },
 
   getBatchDetail: async (batchId: string): Promise<import("../types/batchDetail").BatchDetail> => {
-    const { data } = await api.get(`/purchase-batches/${batchId}/details`);
+    const { data } = await api.get(`/purchase-batches/${batchId}/details/summary`);
+    return data;
+  },
+
+  getBatchDevices: async (batchId: string, after: string | null, signal: AbortSignal) => {
+    const { data } = await api.get<import("../types/batchDetail").BatchDevicePage>(
+      `/purchase-batches/${batchId}/details/device-page`, { params: { after }, signal });
+    return data;
+  },
+
+  getBatchWarranty: async (batchId: string, signal: AbortSignal) => {
+    const { data } = await api.get<import("../types/batchDetail").WarrantyCompletionStatus>(
+      `/purchase-batches/${batchId}/details/warranty`, { signal });
     return data;
   },
 
@@ -81,19 +97,46 @@ export const purchaseService = {
     const { data } = await api.get(`/purchase-batches/${batchId}/details/export`, {
       responseType: "blob",
     });
-    triggerDownload(data, `batch-${batchId}-details.xlsx`);
+    downloadBlob(data, `batch-${batchId}-details.xlsx`);
   },
 
   downloadTemplate: async (): Promise<void> => {
     const { data } = await api.get("/purchase-batches/template", { responseType: "blob" });
-    triggerDownload(data, "purchase-template.xlsx");
+    downloadBlob(data, "purchase-template.xlsx");
   },
 
   downloadErrorFile: async (batchId: string): Promise<void> => {
     const { data } = await api.get(`/purchase-batches/${batchId}/error-file`, {
       responseType: "blob",
     });
-    triggerDownload(data, `${batchId}-errors.xlsx`);
+    downloadBlob(data, `${batchId}-errors.xlsx`);
+  },
+
+  downloadWarrantyExcel: async (batchId: string): Promise<void> => {
+    const { data } = await api.get(`/purchase-batches/${batchId}/warranty/download`, { responseType: "blob" });
+    downloadBlob(data, `purchase-warranty-${batchId}.xlsx`);
+  },
+
+  uploadWarrantyExcel: async (batchId: string, file: File): Promise<import("../types/batchDetail").WarrantyUploadResult> => {
+    const formData = new FormData();
+    formData.append("file", file);
+    const { data } = await api.post(`/purchase-batches/${batchId}/warranty/reupload`, formData, {
+      headers: { "Content-Type": "multipart/form-data" },
+    });
+    return data;
+  },
+
+  getWarrantyEditor: async (batchId: string): Promise<import("../types/batchDetail").PurchaseWarrantyEditor> => {
+    const { data } = await api.get(`/purchase-batches/${batchId}/warranty/editor`);
+    return data;
+  },
+
+  applyWarrantyEditor: async (
+    batchId: string,
+    updates: { inventoryItemId: string; durationMonths: number }[]
+  ): Promise<import("../types/batchDetail").PurchaseWarrantyEditorApplyResult> => {
+    const { data } = await api.put(`/purchase-batches/${batchId}/warranty/editor`, { updates });
+    return data;
   },
 
   createManualPurchase: async (
@@ -104,14 +147,3 @@ export const purchaseService = {
   },
   
 };
-
-function triggerDownload(blob: Blob, filename: string) {
-  const url = window.URL.createObjectURL(blob);
-  const link = document.createElement("a");
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  window.URL.revokeObjectURL(url);
-}

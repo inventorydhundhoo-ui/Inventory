@@ -33,6 +33,18 @@
   background: #374151;
 }
 
+/* Scoped opt-out from the global themed scrollbar above — used where a scrollable
+   container (e.g. tab bars) should support touch/trackpad scroll without showing
+   a visible scrollbar track. Never apply globally. */
+.scrollbar-hide {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.scrollbar-hide::-webkit-scrollbar {
+  display: none;
+}
+
 body {
   min-width: 320px;
   min-height: 100vh;
@@ -73,6 +85,17 @@ select {
   accent-color: #111827;
 }
 
+/* Suppress native browser password-reveal controls (e.g. Edge's built-in
+   eye icon) so they don't overlap or duplicate our custom toggle button. */
+input[type="password"]::-ms-reveal,
+input[type="password"]::-ms-clear {
+  display: none;
+}
+
+input::-webkit-credentials-auto-fill-button {
+  margin-right: 28px;
+}
+
 button,
 a {
   outline-color: #111827;
@@ -102,21 +125,21 @@ tbody tr {
 }
 
 @layer components {
-  .page-title { @apply text-2xl font-semibold text-gray-900; }
+  .page-title { @apply text-xl sm:text-2xl font-semibold text-gray-900; }
   .page-description { @apply mt-1 text-sm text-gray-500; }
   .panel { @apply rounded-xl border border-gray-200 bg-white shadow-sm; }
-  .panel-body { @apply p-6; }
+  .panel-body { @apply p-4 sm:p-5 lg:p-6; }
   .section-title { @apply text-base font-semibold text-gray-900; }
   .field-label { @apply mb-1 block text-sm font-medium text-gray-700; }
-  .form-control { @apply w-full border border-gray-300 bg-white px-3 py-2 text-sm; }
+  .form-control { @apply w-full min-w-0 border border-gray-300 bg-white px-3 py-2 text-sm; }
   .btn-primary { @apply inline-flex min-h-10 items-center justify-center rounded-lg bg-gray-900 px-4 py-2 text-sm font-semibold text-white transition hover:bg-black disabled:opacity-50; }
   .btn-secondary { @apply inline-flex min-h-10 items-center justify-center rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm font-medium text-gray-700 transition hover:bg-gray-50 disabled:opacity-50; }
   .btn-danger { @apply inline-flex min-h-10 items-center justify-center rounded-lg border border-red-200 bg-white px-4 py-2 text-sm font-medium text-red-700 transition hover:bg-red-50 disabled:opacity-50; }
   .data-label { @apply text-xs font-semibold uppercase tracking-wide text-gray-500; }
   .data-value { @apply mt-1 text-sm font-medium text-gray-900; }
-  .table-shell { @apply overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm; }
+  .table-shell { @apply overflow-x-auto rounded-xl border border-gray-200 bg-white shadow-sm; }
   .table-header { @apply border-b border-gray-200 bg-gray-50 text-left text-xs font-semibold uppercase tracking-wide text-gray-500; }
-  .table-cell { @apply px-6 py-3 text-sm; }
-  .empty-state { @apply px-6 py-10 text-center text-sm text-gray-500; }
-  .loading-state { @apply px-6 py-10 text-center text-sm text-gray-500; }
+  .table-cell { @apply px-3 sm:px-4 lg:px-6 py-3 text-sm; }
+  .empty-state { @apply px-4 py-8 sm:px-6 sm:py-10 text-center text-sm text-gray-500; }
+  .loading-state { @apply px-4 py-8 sm:px-6 sm:py-10 text-center text-sm text-gray-500; }
 }

@@ -1,11 +1,13 @@
-import { useState } from "react";
+import { Fragment, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { AppLayout } from "../components/layout/AppLayout";
+import { apiErrorMessage } from "../lib/apiError";
 import { productCategoryService } from "../services/productCategoryService";
 import type {
   ProductCategory,
   ProductCategoryPayload,
   ManufacturerPayload,
+  ModelPayload,
 } from "../types/productCategory";
 
 let tempIdCounter = 0;
@@ -13,37 +15,53 @@ let tempIdCounter = 0;
  *  Never sent to the backend — see stripTempIds(). */
 const tempId = () => `temp-${++tempIdCounter}`;
 
-const emptyManufacturer = (): ManufacturerPayload & { _key: string } => ({
+type ModelForm = ModelPayload & { _key: string };
+type ManufacturerForm = Omit<ManufacturerPayload, "models"> & { _key: string; models: ModelForm[] };
+
+const emptyModel = (): ModelForm => ({
   _key: tempId(),
   name: "",
-  models: [{ _key: tempId(), name: "" } as any],
+  lowStockThreshold: undefined,
 });
 
-const emptyForm = (): ProductCategoryPayload => ({
+const emptyManufacturer = (): ManufacturerForm => ({
+  _key: tempId(),
+  name: "",
+  models: [emptyModel()],
+});
+
+const emptyForm = (): { name: string; description: string; manufacturers: ManufacturerForm[]; imeiRequired: boolean } => ({
   name: "",
   description: "",
   manufacturers: [emptyManufacturer()],
-  defaultWarrantyMonths: undefined,
-  lowStockThreshold: 0,
   imeiRequired: false,
 });
 
+type FormState = ReturnType<typeof emptyForm>;
+
 /** Strips the client-only `_key` fields before sending to the API, but keeps real `id`s so
- *  renames preserve identity (spec §8). */
-function stripTempIds(payload: ProductCategoryPayload): ProductCategoryPayload {
+ *  renames preserve identity (spec §8). Threshold travels with each model — Warranty is
+ *  entered through Purchase/Sales Excel, not configured here. */
+function stripTempIds(form: FormState): ProductCategoryPayload {
   return {
-    ...payload,
-    manufacturers: payload.manufacturers.map((m) => ({
-      id: (m as any).id,
+    name: form.name,
+    description: form.description,
+    imeiRequired: form.imeiRequired,
+    manufacturers: form.manufacturers.map((m) => ({
+      id: m.id,
       name: m.name,
-      models: m.models.map((mo) => ({ id: (mo as any).id, name: mo.name })),
+      models: m.models.map((mo) => ({
+        id: mo.id,
+        name: mo.name,
+        lowStockThreshold: mo.lowStockThreshold,
+      })),
     })),
   };
 }
 
 export default function ProductCategories() {
   const queryClient = useQueryClient();
-  const [form, setForm] = useState<ProductCategoryPayload>(emptyForm());
+  const [form, setForm] = useState<FormState>(emptyForm());
   const [editingId, setEditingId] = useState<string | null>(null);
   const [error, setError] = useState("");
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -67,7 +85,7 @@ export default function ProductCategories() {
       invalidate();
       resetForm();
     },
-    onError: (err: any) => setError(err?.response?.data?.error ?? "Failed to create category"),
+    onError: (err: unknown) => setError(apiErrorMessage(err, "Failed to create category")),
   });
 
   const updateMutation = useMutation({
@@ -94,21 +112,24 @@ export default function ProductCategories() {
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
-    const payload = stripTempIds(form);
 
-    if (!payload.name.trim()) return setError("Category Name is required.");
-    if (payload.manufacturers.length === 0) return setError("At least one manufacturer must be added.");
-    for (const m of payload.manufacturers) {
+    if (!form.name.trim()) return setError("Category Name is required.");
+    if (form.manufacturers.length === 0) return setError("At least one manufacturer must be added.");
+    for (const m of form.manufacturers) {
       if (!m.name.trim()) return setError("Manufacturer is required.");
       if (m.models.length === 0) return setError(`At least one model is required for manufacturer "${m.name}".`);
       for (const mo of m.models) {
         if (!mo.name.trim()) return setError("Model name is required.");
+        if (mo.lowStockThreshold === undefined || mo.lowStockThreshold === null) {
+          return setError(`Low-stock threshold is required for model "${mo.name}".`);
+        }
+        if (mo.lowStockThreshold < 0) {
+          return setError(`Low-stock threshold cannot be negative for model "${mo.name}".`);
+        }
       }
     }
-    if (payload.lowStockThreshold === undefined || payload.lowStockThreshold === null) {
-      return setError("Low-stock threshold is required.");
-    }
-    if (payload.lowStockThreshold < 0) return setError("Low-stock threshold cannot be negative.");
+
+    const payload = stripTempIds(form);
 
     if (editingId) {
       updateMutation.mutate({ id: editingId, payload });
@@ -123,13 +144,19 @@ export default function ProductCategories() {
       description: cat.description ?? "",
       manufacturers: cat.manufacturers.length
         ? cat.manufacturers.map((m) => ({
+            _key: tempId(),
             id: m.id,
             name: m.name,
-            models: m.models.length ? m.models.map((mo) => ({ id: mo.id, name: mo.name })) : [{ name: "" }],
+            models: m.models.length
+              ? m.models.map((mo) => ({
+                  _key: tempId(),
+                  id: mo.id,
+                  name: mo.name,
+                  lowStockThreshold: mo.lowStockThreshold ?? undefined,
+                }))
+              : [emptyModel()],
           }))
         : [emptyManufacturer()],
-      defaultWarrantyMonths: cat.defaultWarrantyMonths ?? undefined,
-      lowStockThreshold: cat.lowStockThreshold ?? 0,
       imeiRequired: cat.imeiRequired,
     });
     setEditingId(cat.id);
@@ -156,12 +183,17 @@ export default function ProductCategories() {
     }));
   };
 
-  const updateModelName = (mIndex: number, moIndex: number, name: string) => {
+  const updateModelField = (
+    mIndex: number,
+    moIndex: number,
+    field: "name" | "lowStockThreshold",
+    value: string | number | undefined
+  ) => {
     setForm((prev) => ({
       ...prev,
       manufacturers: prev.manufacturers.map((m, i) =>
         i === mIndex
-          ? { ...m, models: m.models.map((mo, j) => (j === moIndex ? { ...mo, name } : mo)) }
+          ? { ...m, models: m.models.map((mo, j) => (j === moIndex ? { ...mo, [field]: value } : mo)) }
           : m
       ),
     }));
@@ -171,7 +203,7 @@ export default function ProductCategories() {
     setForm((prev) => ({
       ...prev,
       manufacturers: prev.manufacturers.map((m, i) =>
-        i === mIndex ? { ...m, models: [...m.models, { name: "" } as any] } : m
+        i === mIndex ? { ...m, models: [...m.models, emptyModel()] } : m
       ),
     }));
   };
@@ -191,6 +223,7 @@ export default function ProductCategories() {
         <h2 className="text-2xl font-bold text-gray-900">Product Categories</h2>
         <p className="text-gray-500">
           Standardized categories, manufacturers and models used across Purchase, Sales and Add Stock.
+          Low Stock Threshold is configured per model. Warranty is entered per serialized device through Purchase or Sales Excel.
         </p>
       </div>
 
@@ -236,7 +269,7 @@ export default function ProductCategories() {
               <div className="space-y-3">
                 {form.manufacturers.map((m, mIndex) => (
                   <div
-                    key={(m as any)._key ?? (m as any).id ?? mIndex}
+                    key={m._key ?? m.id ?? mIndex}
                     className="border border-gray-200 rounded-lg p-3 space-y-2"
                   >
                     <div className="flex items-center gap-2">
@@ -258,25 +291,49 @@ export default function ProductCategories() {
                       )}
                     </div>
 
-                    <div className="pl-3 space-y-2">
+                    <div className="pl-3 space-y-3">
                       {m.models.map((mo, moIndex) => (
-                        <div key={(mo as any)._key ?? (mo as any).id ?? moIndex} className="flex items-center gap-2">
-                          <input
-                            type="text"
-                            placeholder={`Model ${moIndex + 1} *`}
-                            value={mo.name}
-                            onChange={(e) => updateModelName(mIndex, moIndex, e.target.value)}
-                            className="flex-1 border border-gray-300 rounded-lg px-3 py-1.5 text-sm outline-none focus:ring-2 focus:ring-[#D3D3D3]"
-                          />
-                          {m.models.length > 1 && (
-                            <button
-                              type="button"
-                              onClick={() => removeModel(mIndex, moIndex)}
-                              className="text-xs text-red-600 hover:underline"
-                            >
-                              Remove
-                            </button>
-                          )}
+                        <div
+                          key={mo._key ?? mo.id ?? moIndex}
+                          className="border border-gray-100 rounded-lg p-2 space-y-2 bg-gray-50/50"
+                        >
+                          <div className="flex items-center gap-2">
+                            <input
+                              type="text"
+                              placeholder={`Model ${moIndex + 1} *`}
+                              value={mo.name}
+                              onChange={(e) => updateModelField(mIndex, moIndex, "name", e.target.value)}
+                              className="flex-1 border border-gray-300 rounded-lg px-3 py-1.5 text-sm outline-none focus:ring-2 focus:ring-[#D3D3D3]"
+                            />
+                            {m.models.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => removeModel(mIndex, moIndex)}
+                                className="text-xs text-red-600 hover:underline whitespace-nowrap"
+                              >
+                                Remove
+                              </button>
+                            )}
+                          </div>
+                          <div>
+                            <label className="block text-xs text-gray-500 mb-0.5">Low Stock Threshold *</label>
+                            <input
+                              type="number"
+                              min={0}
+                              required
+                              placeholder="Required"
+                              value={mo.lowStockThreshold ?? ""}
+                              onChange={(e) =>
+                                updateModelField(
+                                  mIndex,
+                                  moIndex,
+                                  "lowStockThreshold",
+                                  e.target.value ? Number(e.target.value) : undefined
+                                )
+                              }
+                              className="w-full border border-gray-300 rounded-lg px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-[#D3D3D3]"
+                            />
+                          </div>
                         </div>
                       ))}
                       <button
@@ -297,34 +354,6 @@ export default function ProductCategories() {
                   + Add Another Manufacturer
                 </button>
               </div>
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium mb-1">Default Warranty (months)</label>
-              <input
-                type="number"
-                min={0}
-                value={form.defaultWarrantyMonths ?? ""}
-                onChange={(e) =>
-                  setForm({
-                    ...form,
-                    defaultWarrantyMonths: e.target.value ? Number(e.target.value) : undefined,
-                  })
-                }
-                className="w-full border border-gray-300 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-[#D3D3D3]"
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium mb-1">Low Stock Threshold *</label>
-              <input
-                type="number"
-                min={0}
-                required
-                value={form.lowStockThreshold}
-                onChange={(e) => setForm({ ...form, lowStockThreshold: Number(e.target.value) })}
-                className="w-full border border-gray-300 rounded-lg px-3 py-2 outline-none focus:ring-2 focus:ring-[#D3D3D3]"
-              />
             </div>
 
             <label className="flex items-center gap-2 text-sm">
@@ -362,14 +391,13 @@ export default function ProductCategories() {
         <div className="lg:col-span-2">
           <div className="bg-white border border-gray-200 rounded-lg shadow-sm overflow-hidden">
             <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse">
+              <table className="w-full min-w-[48rem] text-left border-collapse">
                 <thead>
                   <tr className="border-b border-gray-200 bg-gray-50">
                     <th className="px-6 py-3 text-xs text-gray-400 uppercase">Name</th>
                     <th className="px-6 py-3 text-xs text-gray-400 uppercase">Manufacturers</th>
                     <th className="px-6 py-3 text-xs text-gray-400 uppercase">Models</th>
                     <th className="px-6 py-3 text-xs text-gray-400 uppercase">IMEI Req.</th>
-                    <th className="px-6 py-3 text-xs text-gray-400 uppercase">Low Stock Threshold</th>
                     <th className="px-6 py-3 text-xs text-gray-400 uppercase">Status</th>
                     <th className="px-6 py-3 text-xs text-gray-400 uppercase text-right">Actions</th>
                   </tr>
@@ -377,21 +405,21 @@ export default function ProductCategories() {
                 <tbody className="divide-y divide-gray-100">
                   {isLoading && (
                     <tr>
-                      <td colSpan={7} className="px-6 py-6 text-center text-gray-400">
+                      <td colSpan={6} className="px-6 py-6 text-center text-gray-400">
                         Loading...
                       </td>
                     </tr>
                   )}
                   {!isLoading && categories?.length === 0 && (
                     <tr>
-                      <td colSpan={7} className="px-6 py-6 text-center text-gray-400">
+                      <td colSpan={6} className="px-6 py-6 text-center text-gray-400">
                         No categories yet — add your first one.
                       </td>
                     </tr>
                   )}
                   {categories?.map((cat) => (
-                    <>
-                      <tr key={cat.id} className="hover:bg-gray-50 transition-colors">
+                    <Fragment key={cat.id}>
+                      <tr className="hover:bg-gray-50 transition-colors">
                         <td className="px-6 py-4">
                           <button
                             type="button"
@@ -413,7 +441,6 @@ export default function ProductCategories() {
                             {cat.imeiRequired ? "Yes" : "No"}
                           </span>
                         </td>
-                        <td className="px-6 py-4 text-sm text-gray-700">{cat.lowStockThreshold ?? "—"}</td>
                         <td className="px-6 py-4 text-sm">
                           <button
                             onClick={() => toggleMutation.mutate(cat.id)}
@@ -445,20 +472,25 @@ export default function ProductCategories() {
                       </tr>
                       {expandedId === cat.id && (
                         <tr className="bg-gray-50">
-                          <td colSpan={7} className="px-6 py-4">
+                          <td colSpan={6} className="px-6 py-4">
                             {cat.manufacturers.length === 0 ? (
                               <div className="text-sm text-gray-400">No manufacturers configured.</div>
                             ) : (
-                              <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
+                              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 md:grid-cols-3">
                                 {cat.manufacturers.map((m) => (
                                   <div key={m.id}>
                                     <div className="text-sm font-semibold text-gray-900">{m.name}</div>
                                     {m.models.length === 0 ? (
                                       <div className="text-xs text-gray-400">No models configured</div>
                                     ) : (
-                                      <ul className="text-xs text-gray-600 mt-1 space-y-0.5">
+                                      <ul className="text-xs text-gray-600 mt-1 space-y-1">
                                         {m.models.map((mo) => (
-                                          <li key={mo.id}>- {mo.name}</li>
+                                          <li key={mo.id}>
+                                            <span className="text-gray-800">- {mo.name}</span>
+                                            <div className="text-gray-500 pl-3">
+                                              Threshold: {mo.lowStockThreshold ?? "—"}
+                                            </div>
+                                          </li>
                                         ))}
                                       </ul>
                                     )}
@@ -469,7 +501,7 @@ export default function ProductCategories() {
                           </td>
                         </tr>
                       )}
-                    </>
+                    </Fragment>
                   ))}
                 </tbody>
               </table>

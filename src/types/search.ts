@@ -5,7 +5,8 @@ export type SearchResultType =
   | "PURCHASE_BATCH"
   | "SALES_BATCH"
   | "PURCHASE_INVOICE"
-  | "SALES_INVOICE";
+  | "SALES_INVOICE"
+  | "ADJUSTMENT";
 
 export interface SearchResultItem {
   id: string;
@@ -22,6 +23,10 @@ export interface SearchResultItem {
   lowStockThreshold: number | null;
   stockDifference: number | null;
   warranty: string | null;
+  supplierWarrantyStatus: "ACTIVE" | "EXPIRING_SOON" | "EXPIRED" | "NOT_ASSIGNED" | null;
+  supplierWarrantyEndDate: string | null;
+  customerWarrantyStatus: "ACTIVE" | "EXPIRING_SOON" | "EXPIRED" | "STARTS_ON_SALE" | "NONE" | null;
+  customerWarrantyEndDate: string | null;
   purchaseInvoiceNumber: string | null;
   purchaseBatchId: string | null;
   currentPurchaseBatchNumber: string | null;
@@ -50,6 +55,13 @@ export interface SearchResultItem {
   totalRecords: number | null;
   importedRecords: number | null;
   failedRecords: number | null;
+  adjustmentReference: string | null;
+  adjustmentAction: string | null;
+  adjustmentReason: string | null;
+  adjustmentSource: string | null;
+  totalProducts: number | null;
+  totalQuantity: number | null;
+  createdBy: string | null;
 }
 
 export interface GlobalSearchResult {
@@ -60,4 +72,5 @@ export interface GlobalSearchResult {
   salesBatches: SearchResultItem[];
   purchaseInvoices: SearchResultItem[];
   salesInvoices: SearchResultItem[];
+  adjustments: SearchResultItem[];
 }

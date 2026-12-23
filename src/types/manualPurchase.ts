@@ -9,5 +9,6 @@ export interface ManualPurchaseLine {
 export interface ManualPurchasePayload {
   tradingPartnerId: string;
   invoiceNumber?: string;
+  invoiceDate: string;
   lines: ManualPurchaseLine[];
 }

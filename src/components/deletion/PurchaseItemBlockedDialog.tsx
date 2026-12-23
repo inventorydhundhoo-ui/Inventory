@@ -6,7 +6,7 @@ export function PurchaseItemBlockedDialog({ blocked, onClose }: { blocked: Purch
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
-      <div className="bg-white rounded-lg shadow-xl w-full max-w-md">
+      <div className="bg-white rounded-lg shadow-xl w-full max-w-md max-h-[90vh] overflow-y-auto">
         <div className="px-6 py-4 border-b border-gray-200">
           <h3 className="font-semibold text-amber-700">Cannot Delete Sold Product</h3>
         </div>
@@ -32,14 +32,14 @@ export function PurchaseItemBlockedDialog({ blocked, onClose }: { blocked: Purch
             </ol>
           </div>
           <p className="text-gray-500 text-xs">No data has been deleted.</p>
-          <div className="flex justify-end gap-2 pt-2">
-            <button onClick={onClose} className="px-4 py-2 rounded-lg border border-gray-300 text-gray-600 hover:bg-gray-50">
+          <div className="flex flex-col-reverse sm:flex-row sm:justify-end gap-2 pt-2">
+            <button onClick={onClose} className="w-full sm:w-auto px-4 py-2 rounded-lg border border-gray-300 text-gray-600 hover:bg-gray-50">
               Cancel
             </button>
             {blocked.salesBatchId && (
               <button
                 onClick={() => navigate(`/sales/batch/${blocked.salesBatchId}?highlight=${encodeURIComponent(blocked.imei ?? "")}`)}
-                className="px-4 py-2 rounded-lg bg-[#111827] text-white font-semibold hover:bg-black"
+                className="w-full sm:w-auto px-4 py-2 rounded-lg bg-[#111827] text-white font-semibold hover:bg-black"
               >
                 Open Sales Batch
               </button>

@@ -1,617 +1,454 @@
-import { useEffect, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { AppLayout } from "../components/layout/AppLayout";
+import { displayValue, formatQuantity } from "../lib/formatters";
 import { inventoryService } from "../services/inventoryService";
 import { productCategoryService } from "../services/productCategoryService";
-import type { GroupedInventoryItem, InventoryItemDetail } from "../types/inventoryItem";
-import type { ProductActivityTransaction } from "../types/inventoryTransaction";
-import { inventoryTransactionService } from "../services/inventoryTransactionService";
-import { displayValue, formatDate, formatDateTime, formatQuantity, formatStatus } from "../lib/formatters";
+import { RecentActivityPanel } from "../components/inventory/RecentActivityPanel";
+import type { GroupedInventoryItem } from "../types/inventoryItem";
 
-function DeviceDetail({ item, onClose }: { item: InventoryItemDetail; onClose: () => void }) {
-  const row = (label: string, value: React.ReactNode) => (
-    <div className="flex justify-between py-2 border-b border-gray-100 last:border-0">
-      <span className="text-sm text-gray-500">{label}</span>
-      <span className="text-sm font-medium text-gray-900">{displayValue(value)}</span>
-    </div>
-  );
-
-  return (
-    <div className="fixed inset-0 bg-black/30 flex items-center justify-end z-50" onClick={onClose}>
-      <div
-        className="bg-white w-full max-w-md h-full overflow-y-auto p-6 shadow-xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex justify-between items-center mb-4">
-          <h3 className="font-bold text-lg text-gray-900">Device History</h3>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-700 text-xl">×</button>
-        </div>
-
-        <div className="mb-4">
-          <span
-            className={`px-2 py-1 rounded-full text-xs font-semibold ${
-              item.status === "AVAILABLE" ? "bg-green-50 text-green-700" : "bg-gray-100 text-gray-700"
-            }`}
-          >
-            {item.status ?? "Quantity Item"}
-          </span>
-        </div>
-
-        <h4 className="text-xs font-semibold text-gray-400 uppercase mb-1 mt-4">Product</h4>
-        {row("Category", item.productCategoryName)}
-        {row("Manufacturer", item.manufacturer)}
-        {row("Model", item.modelVersion)}
-        {row("IMEI/Serial Number", item.imeiOrSerialNumber ?? "Not Applicable")}
-        {row("Warranty", item.warranty)}
-
-        <h4 className="text-xs font-semibold text-gray-400 uppercase mb-1 mt-4">Purchase</h4>
-        {row("Purchase Import Reference", item.currentPurchaseBatchNumber)}
-        {row("Purchase Date", formatDate(item.purchaseDate))}
-        {row("Supplier", item.purchaseTradingPartnerName)}
-        {row("Purchase Invoice", item.currentPurchaseInvoiceNumber)}
-        {row("Previous Batch Reference", item.purchasePreviousReferences?.join(", "))}
-        {row("Invoice Status", formatStatus(item.purchaseInvoiceStatus))}
-        {row("Invoice Date", formatDate(item.purchaseInvoiceDate))}
-        {row("Purchase Import File", item.purchaseImportFile)}
-        {row("Purchase Price", item.purchasePrice)}
-
-        <h4 className="text-xs font-semibold text-gray-400 uppercase mb-1 mt-4">Sale</h4>
-        {row("Status", formatStatus(item.status === "SOLD" || item.status === "PRE_SOLD" ? item.status : "AVAILABLE"))}
-        {row("Sale Batch", item.currentSalesBatchNumber)}
-        {row("Sale Date", formatDate(item.saleDate))}
-        {row("Customer", item.saleTradingPartnerName)}
-        {row("Sale Invoice", item.currentSalesInvoiceNumber)}
-        {row("Previous Sales Reference", item.salesPreviousReferences?.join(", "))}
-        {row("Sale Price", item.salePrice)}
-
-        <DeviceHistoryTimeline imei={item.imeiOrSerialNumber} />
-      </div>
-    </div>
-  );
+function stockStatus(group: GroupedInventoryItem) {
+  if (group.availableCount === 0) return "OUT OF STOCK";
+  if (group.availableCount < group.lowStockThreshold) return "LOW STOCK";
+  return "IN STOCK";
 }
 
-function DeviceHistoryTimeline({ imei }: { imei: string | null }) {
-  const { data: history, isLoading } = useQuery({
-    queryKey: ["inventory-history-imei", imei],
-    queryFn: () => inventoryTransactionService.getByImei(imei!),
-    enabled: !!imei,
-  });
+/** Converts the backend's canonical underscore status ("LOW_STOCK") into the
+ * space-separated display form ("LOW STOCK") used by statusClasses/badges. */
+function displayStatus(status: string) {
+  return status.replace(/_/g, " ");
+}
 
-  if (!imei) return null;
+function statusClasses(status: string) {
+  if (status === "IN STOCK") return "bg-green-50 text-green-700";
+  if (status === "LOW STOCK") return "bg-amber-50 text-amber-700";
+  return "bg-red-50 text-red-700";
+}
 
-  const typeLabel: Record<string, string> = {
-    PURCHASE: "Purchased",
-    SALE: "Sold",
-    RETURN: "Returned",
-    ADJUSTMENT_IN: "Adjustment In",
-    ADJUSTMENT_OUT: "Adjustment Out",
-  };
+function ErrorState({ message }: { message: string }) {
+  return <div className="rounded-xl border border-red-200 bg-red-50 px-5 py-8 text-center text-sm text-red-700">{message}</div>;
+}
 
-  const typeColor: Record<string, string> = {
-    PURCHASE: "bg-green-50 text-green-700",
-    SALE: "bg-blue-50 text-blue-700",
-    RETURN: "bg-orange-50 text-orange-700",
-    ADJUSTMENT_IN: "bg-green-50 text-green-700",
-    ADJUSTMENT_OUT: "bg-red-50 text-red-700",
-  };
 
-  return (
-    <>
-      <h4 className="text-xs font-semibold text-gray-400 uppercase mb-1 mt-4">Full History</h4>
-      {isLoading && <div className="text-sm text-gray-400 py-2">Loading...</div>}
-      {!isLoading && (!history || history.length === 0) && (
-        <div className="text-sm text-gray-400 py-2">No history yet.</div>
-      )}
-      <div className="space-y-2">
-        {history?.map((h) => (
-          <div key={h.id} className="border border-gray-100 rounded-lg p-3">
-            <div className="flex justify-between items-center">
-              <span className={`px-2 py-1 rounded-full text-xs font-semibold ${typeColor[h.transactionType]}`}>
-                {typeLabel[h.transactionType]}
-              </span>
-              <span className="text-xs text-gray-400">
-                {new Date(h.createdAt).toLocaleString()}
-              </span>
+
+function CategoryModelDropdown({ categoryId }: { categoryId: string }) {
+  const navigate = useNavigate();
+  const modelsQuery = useQuery({ queryKey: ["inventory-models", categoryId], queryFn: () => inventoryService.getGrouped(categoryId) });
+  return <div className="border-t border-gray-100 bg-gray-50/60 px-3 py-3 sm:px-5">
+    {modelsQuery.isLoading && <div className="py-4 text-center text-xs text-gray-500">Loading models...</div>}
+    {modelsQuery.isError && <div className="py-4 text-center text-xs text-red-700">Unable to load models for this category.</div>}
+    {!modelsQuery.isLoading && !modelsQuery.isError && (modelsQuery.data?.length ?? 0) === 0 && <div className="py-4 text-center text-xs text-gray-400">No models found for this category.</div>}
+    {!modelsQuery.isLoading && !modelsQuery.isError && (modelsQuery.data?.length ?? 0) > 0 && <>
+      {/* Mobile: compact stacked rows — same navigation target, no forced horizontal scroll */}
+      <div className="max-h-[13.5rem] divide-y divide-gray-100 overflow-y-auto sm:hidden">
+        {modelsQuery.data!.map((group) => {
+          const status = stockStatus(group); const query = new URLSearchParams({ manufacturer: group.manufacturer ?? "", model: group.modelVersion ?? "" });
+          return <Link key={`${group.manufacturer}-${group.modelVersion}`} to={`/inventory/categories/${encodeURIComponent(categoryId)}/model?${query}`} className="flex items-center justify-between gap-3 py-2.5 active:bg-gray-100">
+            <div className="min-w-0">
+              <div className="truncate text-sm font-semibold text-gray-900">{displayValue(group.modelVersion)}</div>
+              <div className="truncate text-xs text-gray-500">{displayValue(group.manufacturer)}</div>
             </div>
-            <div className="text-xs text-gray-500 mt-1">
-              Import reference {h.currentBatchNumber ?? h.batchId} {h.tradingPartnerName && `· ${h.tradingPartnerName}`}
-              {h.currentInvoiceNumber && ` · Invoice ${h.currentInvoiceNumber}`}
-              {h.invoiceReferenceAtEvent && h.invoiceReferenceAtEvent !== h.currentInvoiceNumber && ` · Uploaded under ${h.invoiceReferenceAtEvent}`}
+            <div className="flex shrink-0 items-center gap-2">
+              <span className="text-sm font-semibold text-gray-900">{formatQuantity(group.availableCount)}</span>
+              <span className={`rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusClasses(status)}`}>{status}</span>
             </div>
-            {h.remark && <div className="text-xs text-gray-400 mt-1 italic">{h.remark}</div>}
-          </div>
-        ))}
+          </Link>;
+        })}
       </div>
-    </>
-  );
-}
 
-/** PURCHASE/SALES_RETURN read as incoming (+), PURCHASE_RETURN/SALE read as outgoing (−). */
-function activityDirection(type: ProductActivityTransaction["transactionType"]): "in" | "out" {
-  return type === "PURCHASE" || type === "SALES_RETURN" ? "in" : "out";
-}
+      {/* Tablet/desktop: original table, unchanged */}
+      <div className="hidden overflow-x-auto sm:block">
+        <table className="w-full min-w-[36rem] text-left text-sm">
+          <thead><tr className="text-xs uppercase tracking-wide text-gray-400"><th className="px-3 py-2 font-medium">Model</th><th className="px-3 py-2 font-medium">Manufacturer</th><th className="px-3 py-2 text-right font-medium">Available</th><th className="px-3 py-2 font-medium">Status</th><th className="px-3 py-2"><span className="sr-only">Open</span></th></tr></thead>
+        </table>
+        <div className="max-h-[13.5rem] overflow-y-auto">
+          <table className="w-full min-w-[36rem] text-left text-sm">
+            <tbody className="divide-y divide-gray-100">{modelsQuery.data!.map((group) => {
+              const status = stockStatus(group);
+              const query = new URLSearchParams({
+                manufacturer: group.manufacturer ?? "",
+                model: group.modelVersion ?? "",
+              });
 
-function activityLabel(t: ProductActivityTransaction): string {
-  switch (t.transactionType) {
-    case "PURCHASE":
-      return `Purchased from ${displayValue(t.tradingPartnerName, "Unknown Supplier")}`;
-    case "PURCHASE_RETURN":
-      return `Returned to ${displayValue(t.tradingPartnerName, "Unknown Supplier")}`;
-    case "SALE":
-      return `Sold to ${displayValue(t.tradingPartnerName, "Unknown Customer")}`;
-    case "SALES_RETURN":
-      return `Returned from ${displayValue(t.tradingPartnerName, "Unknown Customer")}`;
-  }
-}
+              const navigationPath = `/inventory/categories/${encodeURIComponent(categoryId)}/model?${query}`;
 
-function documentLabel(type: ProductActivityTransaction["documentType"]): string {
-  switch (type) {
-    case "DEBIT_NOTE":
-      return "Debit Note";
-    case "CREDIT_NOTE":
-      return "Credit Note";
-    default:
-      return "Invoice";
-  }
-}
+              const openModel = () => {
+                navigate(navigationPath);
+              };
 
-/** Both PURCHASE and PURCHASE_RETURN transactions carry the parent batch's own
- *  batchId (returns are activity on the batch, not a separate batch), so a
- *  single path per section correctly opens the exact batch for both. */
-function activityBatchPath(section: "purchase" | "sales", batchId: string): string {
-  return section === "purchase" ? `/purchase/batch/${batchId}` : `/sales/batch/${batchId}`;
-}
-
-function ActivityTransactionCard({
-  transaction,
-  section,
-}: {
-  transaction: ProductActivityTransaction;
-  section: "purchase" | "sales";
-}) {
-  const direction = activityDirection(transaction.transactionType);
-  return (
-    <div className="border border-gray-200 rounded-lg p-3 bg-white">
-      <div className="text-sm">
-        <span className={direction === "in" ? "font-semibold text-green-700" : "font-semibold text-gray-700"}>
-          {direction === "in" ? "+" : "−"}
-          {formatQuantity(transaction.quantity)}
-        </span>{" "}
-        <span className="text-gray-900">{activityLabel(transaction)}</span>
-      </div>
-      <div className="text-xs text-gray-500 mt-1">
-        {documentLabel(transaction.documentType)}: {displayValue(transaction.documentNumber, "Pending")}
-      </div>
-      <div className="flex justify-between items-center mt-2">
-        <span className="text-xs text-gray-400">{formatDateTime(transaction.createdAt)}</span>
-        <Link
-          to={activityBatchPath(section, transaction.batchId)}
-          className="text-xs font-medium text-gray-900 hover:underline"
-        >
-          View Batch →
-        </Link>
-      </div>
-    </div>
-  );
-}
-
-function ActivitySection({
-  title,
-  transactions,
-  section,
-  windowLabel,
-  emptyContext,
-}: {
-  title: string;
-  transactions: ProductActivityTransaction[];
-  section: "purchase" | "sales";
-  windowLabel: string;
-  emptyContext: string;
-}) {
-  const [open, setOpen] = useState(true);
-  return (
-    <div className="border border-gray-200 rounded-lg overflow-hidden">
-      <button
-        onClick={() => setOpen((prev) => !prev)}
-        className="w-full flex justify-between items-center px-4 py-3 bg-gray-50 text-left"
-      >
-        <span className="text-sm font-semibold text-gray-900">
-          {open ? "▼" : "▲"} {title}
-        </span>
-        <span className="text-xs text-gray-400">{windowLabel}</span>
-      </button>
-      {open && (
-        <div className="p-3 space-y-2">
-          {transactions.length === 0 ? (
-            <div className="text-sm text-gray-400 text-center py-2">
-              No {title.toLowerCase()} {emptyContext}.
-            </div>
-          ) : (
-            transactions.map((t) => (
-              <ActivityTransactionCard key={t.id} transaction={t} section={section} />
-            ))
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
-/**
- * Read-only Purchase/Sales Activity for a quantity-based product. Backed by
- * the existing InventoryTransaction ledger via GET /inventory-history/by-product
- * (scoped by category + manufacturer + model — the same product identity used
- * by inventory aggregation) — nothing here mutates inventory, batches, or
- * return events.
- */
-function QuantityProductActivity({ group }: { group: GroupedInventoryItem }) {
-  const [showFullHistory, setShowFullHistory] = useState(false);
-  const days = showFullHistory ? 0 : 30;
-
-  const { data, isLoading } = useQuery({
-    queryKey: [
-      "inventory-product-activity",
-      group.productCategoryId,
-      group.manufacturer,
-      group.modelVersion,
-      days,
-    ],
-    queryFn: () =>
-      inventoryTransactionService.getByProduct(
-        group.productCategoryId,
-        group.manufacturer ?? "",
-        group.modelVersion ?? "",
-        days
-      ),
-  });
-
-  const windowLabel = showFullHistory ? "Complete history" : "Last 30 days";
-  const emptyContext = showFullHistory ? "recorded" : "in the last 30 days";
-
-  return (
-    <div className="col-span-2 mt-2 space-y-3">
-      {isLoading && <div className="text-sm text-gray-400 text-center py-4">Loading activity...</div>}
-      {!isLoading && (
-        <>
-          <ActivitySection
-            title="Purchase Activity"
-            transactions={data?.purchaseActivity ?? []}
-            section="purchase"
-            windowLabel={windowLabel}
-            emptyContext={emptyContext}
-          />
-          <ActivitySection
-            title="Sales Activity"
-            transactions={data?.salesActivity ?? []}
-            section="sales"
-            windowLabel={windowLabel}
-            emptyContext={emptyContext}
-          />
-          {!showFullHistory && (
-            <div className="text-center pt-1">
-              <button
-                onClick={() => setShowFullHistory(true)}
-                className="text-sm font-medium text-gray-900 hover:underline"
+              return <tr
+                key={`${group.manufacturer}-${group.modelVersion}`}
+                role="link"
+                tabIndex={0}
+                aria-label={`View available stock for ${group.manufacturer ?? ""} ${group.modelVersion ?? ""}`.trim()}
+                onClick={openModel}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    openModel();
+                  }
+                }}
+                className="cursor-pointer transition-colors hover:bg-gray-100 focus:outline-none focus-visible:bg-gray-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-gray-400"
               >
-                View Complete History →
-              </button>
-            </div>
-          )}
-        </>
-      )}
-    </div>
-  );
-}
+                <td className="w-1/4 px-3 py-2.5 font-semibold text-gray-900">
+                  {displayValue(group.modelVersion)}
+                </td>
 
-function GroupDetail({
-  group,
-  statusFilter,
-  onClose,
-  onSelectDevice,
-}: {
-  group: GroupedInventoryItem;
-  statusFilter: string;
-  onClose: () => void;
-  onSelectDevice: (deviceId: string) => void;
-}) {
-  const { data: devices, isLoading } = useQuery({
-    queryKey: ["inventory-devices", group.productCategoryId, group.manufacturer, group.modelVersion, statusFilter],
-    queryFn: () =>
-      inventoryService.getDevicesForGroup(
-        group.productCategoryId,
-        group.manufacturer ?? "",
-        group.modelVersion ?? "",
-        statusFilter === "SOLD" ? "SOLD" : undefined
-      ),
-    enabled: group.imeiRequired,
-  });
+                <td className="w-1/4 px-3 py-2.5 text-gray-600">
+                  {displayValue(group.manufacturer)}
+                </td>
 
-  return (
-    <div className="fixed inset-0 bg-black/30 flex items-center justify-end z-50" onClick={onClose}>
-      <div
-        className="bg-white w-full max-w-lg h-full overflow-y-auto p-6 shadow-xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex justify-between items-center mb-4">
-          <h3 className="font-bold text-lg text-gray-900">
-            {group.manufacturer} {group.modelVersion}
-          </h3>
-          <button onClick={onClose} className="text-gray-400 hover:text-gray-700 text-xl">×</button>
-        </div>
+                <td className="w-1/4 px-3 py-2.5 text-right font-semibold text-gray-900">
+                  {formatQuantity(group.availableCount)}
+                </td>
 
-        <p className="text-sm text-gray-500 mb-4">{group.productCategoryName}</p>
-
-        {group.imeiRequired ? (
-          <>
-            <div className="grid grid-cols-3 gap-3 mb-6">
-              <div className="bg-gray-50 rounded-lg p-3 text-center">
-                <div className="text-2xl font-bold text-gray-900">
-                  {formatQuantity(group.availableCount + group.soldCount)}
-                </div>
-                <div className="text-xs text-gray-400 uppercase">Total</div>
-              </div>
-              <div className="bg-green-50 rounded-lg p-3 text-center">
-                <div className="text-2xl font-bold text-green-700">{formatQuantity(group.availableCount)}</div>
-                <div className="text-xs text-green-600 uppercase">Available</div>
-              </div>
-              <div className="bg-gray-100 rounded-lg p-3 text-center">
-                <div className="text-2xl font-bold text-gray-800">{formatQuantity(group.soldCount)}</div>
-                <div className="text-xs text-gray-600 uppercase">Sold</div>
-              </div>
-            </div>
-
-            <h4 className="text-xs font-semibold text-gray-400 uppercase mb-2">Individual Devices</h4>
-            <div className="border border-gray-200 rounded-lg overflow-hidden">
-              {isLoading && <div className="p-4 text-center text-gray-400 text-sm">Loading...</div>}
-              {devices?.map((d) => (
-                <button
-                  key={d.id}
-                  onClick={() => onSelectDevice(d.id)}
-                  className="w-full flex justify-between items-start gap-4 px-4 py-3 border-b border-gray-100 last:border-0 hover:bg-gray-50 transition-colors text-left"
-                >
-                  <span>
-                    <span className="block font-mono text-sm">{displayValue(d.imeiOrSerialNumber)}</span>
-                    {statusFilter === "SOLD" && <span className="mt-1 block text-xs text-gray-500">
-                      Invoice: {displayValue(d.currentSalesInvoiceNumber)} · Import reference: {displayValue(d.currentSalesBatchNumber)} · Customer: {displayValue(d.saleTradingPartnerName)} · {formatDate(d.saleDate)}
-                    </span>}
+                <td className="w-1/4 px-3 py-2.5">
+                  <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${statusClasses(status)}`}>
+                    {status}
                   </span>
-                  <span
-                    className={`px-2 py-1 rounded-full text-xs font-semibold ${
-                      d.status === "AVAILABLE" ? "bg-green-50 text-green-700" : "bg-gray-100 text-gray-700"
-                    }`}
-                  >
-                    {formatStatus(d.status)}
-                  </span>
-                </button>
-              ))}
-            </div>
-          </>
-        ) : (
-          <div className="grid grid-cols-2 gap-3">
-            <div className="bg-green-50 rounded-lg p-4 text-center">
-              <div className="text-2xl font-bold text-green-700">{formatQuantity(group.availableCount)}</div>
-              <div className="text-xs text-green-600 uppercase">Available Quantity</div>
-            </div>
-            <div className="bg-gray-100 rounded-lg p-4 text-center">
-              <div className="text-2xl font-bold text-gray-800">{formatQuantity(group.soldCount)}</div>
-              <div className="text-xs text-gray-600 uppercase">Sold Quantity</div>
-            </div>
-            {group.pendingStockReconciliation && (
-              <div className="col-span-2 bg-amber-50 text-amber-700 text-sm px-3 py-2 rounded-lg text-center">
-                Oversold — pending stock reconciliation on next purchase
-              </div>
-            )}
-            {statusFilter === "SOLD" && <div className="col-span-2 mt-2 space-y-2 rounded-lg border border-gray-200 p-4">
-              <h4 className="text-xs font-semibold uppercase text-gray-500">Related Sales Information</h4>
-              <div className="grid grid-cols-2 gap-3 text-sm">
-                <div><span className="text-gray-500">Sales Invoice:</span> {displayValue(group.salesInvoiceNumber)}</div>
-                <div><span className="text-gray-500">Sales Import Reference:</span> {displayValue(group.salesBatchId)}</div>
-                <div><span className="text-gray-500">Customer:</span> {displayValue(group.customerName)}</div>
-                <div><span className="text-gray-500">Sale Date:</span> {formatDate(group.saleDate)}</div>
-              </div>
-            </div>}
-            <QuantityProductActivity group={group} />
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
+                </td>
 
-export default function Inventory() {
-  const [searchParams, setSearchParams] = useSearchParams();
-  const deviceId = searchParams.get("deviceId");
-  const groupKey = searchParams.get("groupKey");
-  const categoryParam = searchParams.get("categoryId") ?? "";
-
-  const [categoryId, setCategoryId] = useState(categoryParam);
-  const [status, setStatus] = useState("");
-
-  useEffect(() => setCategoryId(categoryParam), [categoryParam]);
-
-  const { data: groups, isLoading, isError } = useQuery({
-    queryKey: ["inventory-grouped", categoryId, status],
-    queryFn: () => inventoryService.getGrouped(categoryId, status),
-  });
-
-  const { data: categories } = useQuery({
-    queryKey: ["product-categories"],
-    queryFn: productCategoryService.getAll,
-  });
-
-  // The device drawer's identity and its data both come directly from the URL — no local
-  // state mirrors `deviceId`, so there is nothing that can go stale relative to it. Opening
-  // the same device again, refreshing, or navigating here from Global Search all reduce to
-  // the same thing: "is there a deviceId in the URL, and what does the API say about it".
-  const { data: selectedDevice } = useQuery({
-    queryKey: ["inventory-item", deviceId],
-    queryFn: () => inventoryService.getById(deviceId!),
-    enabled: !!deviceId,
-  });
-
-  // Same principle for the group drawer — no separate fetch needed since the group is
-  // already present in the already-loaded `groups` list; it's just looked up by the key
-  // that's already used as this row's React key, kept in sync via the URL instead of a click handler.
-  const selectedGroup = groupKey
-    ? groups?.find((g) => `${g.productCategoryId}-${g.manufacturer}-${g.modelVersion}` === groupKey) ?? null
-    : null;
-
-  const openGroup = (key: string) => {
-    setSearchParams((prev) => {
-      const next = new URLSearchParams(prev);
-      next.set("groupKey", key);
-      return next;
-    });
-  };
-
-  const closeGroup = () => {
-    setSearchParams((prev) => {
-      const next = new URLSearchParams(prev);
-      next.delete("groupKey");
-      return next;
-    });
-  };
-
-  const openDevice = (id: string) => {
-    setSearchParams((prev) => {
-      const next = new URLSearchParams(prev);
-      next.set("deviceId", id);
-      return next;
-    });
-  };
-
-  const closeDevice = () => {
-    setSearchParams((prev) => {
-      const next = new URLSearchParams(prev);
-      next.delete("deviceId");
-      return next;
-    });
-  };
-
-  return (
-    <AppLayout title="Inventory">
-      <div>
-        <h2 className="text-2xl font-bold text-gray-900">Inventory</h2>
-        <p className="text-gray-500">Grouped by product — click View for individual device history.</p>
-      </div>
-
-      <div className="bg-white border border-gray-200 rounded-lg shadow-sm p-4 flex flex-wrap items-center gap-3">
-        <select
-          value={categoryId}
-          onChange={(e) => setCategoryId(e.target.value)}
-          className="form-control w-auto"
-        >
-          <option value="">All Categories</option>
-          {categories?.map((c) => (
-            <option key={c.id} value={c.id}>{c.name}</option>
-          ))}
-        </select>
-        <select
-          value={status}
-          onChange={(e) => setStatus(e.target.value)}
-          className="form-control w-auto"
-        >
-          <option value="">All Statuses</option>
-          <option value="AVAILABLE">Available</option>
-          <option value="OUT_OF_STOCK">Out of Stock</option>
-          <option value="SOLD">Sold</option>
-          <option value="LOW_STOCK">Low Stock</option>
-        </select>
-      </div>
-
-      <div className="bg-white border border-gray-200 rounded-lg shadow-sm overflow-hidden">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="border-b border-gray-200 bg-gray-50">
-                <th className="px-6 py-3 text-xs text-gray-400 uppercase">Product</th>
-                <th className="px-6 py-3 text-xs text-gray-400 uppercase">Category</th>
-                <th className="px-6 py-3 text-xs text-gray-400 uppercase">Available / Sold Quantity</th>
-                <th className="px-6 py-3 text-xs text-gray-400 uppercase">Status</th>
-                <th className="px-6 py-3 text-xs text-gray-400 uppercase text-right">Details</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-gray-100">
-              {isLoading && (
-                <tr>
-                  <td colSpan={5} className="px-6 py-6 text-center text-gray-400">Loading...</td>
-                </tr>
-              )}
-              {isError && (
-                <tr>
-                  <td colSpan={5} className="empty-state text-red-700">Unable to load inventory records.</td>
-                </tr>
-              )}
-              {!isLoading && !isError && (groups?.length ?? 0) === 0 && (
-                <tr>
-                  <td colSpan={5} className="px-6 py-6 text-center text-gray-400">
-                    No inventory records match the selected filters.
-                  </td>
-                </tr>
-              )}
-              {(groups ?? []).map((g) => {
-                const key = `${g.productCategoryId}-${g.manufacturer}-${g.modelVersion}`;
-                return (
-                  <tr key={key} className="hover:bg-gray-50 transition-colors">
-                    <td className="px-6 py-4">
-                      <div className="font-medium text-gray-900">
-                        {g.manufacturer} {g.modelVersion}
-                      </div>
-                    </td>
-                    <td className="px-6 py-4 text-sm text-gray-500">{g.productCategoryName}</td>
-                    <td className="px-6 py-4 text-sm">
-                      {formatQuantity(g.availableCount)} Available / {formatQuantity(g.soldCount)} Sold
-                    </td>
-                    <td className="px-6 py-4 text-sm">
-                      <span
-                        className={`px-2 py-1 rounded-full text-xs font-semibold ${
-                          g.status === "AVAILABLE" ? "bg-green-50 text-green-700"
-                            : g.status === "LOW_STOCK" ? "bg-amber-50 text-amber-700"
-                            : "bg-gray-100 text-gray-500"
-                        }`}
-                      >
-                        {formatStatus(g.status)}
-                      </span>
-                      {g.pendingStockReconciliation && (
-                        <span className="ml-2 px-2 py-1 rounded-full text-xs font-semibold bg-amber-50 text-amber-700">
-                          Pending
-                        </span>
-                      )}
-                      {g.status === "LOW_STOCK" && (
-                        <div className="mt-1 text-xs text-gray-500">
-                          Threshold {formatQuantity(g.lowStockThreshold)} · Difference {formatQuantity(g.stockDifference)}
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-6 py-4 text-right">
-                      <button
-                        onClick={() => openGroup(key)}
-                        className="text-sm font-medium text-gray-900 hover:underline"
-                      >
-                        View
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
+                <td className="px-3 py-2.5 text-right">
+                  <span aria-hidden="true" className="text-gray-500">→</span>
+                </td>
+              </tr>;
+            })}</tbody>
           </table>
         </div>
       </div>
+    </>}
+  </div>;
+}
 
-      {selectedGroup && (
-        <GroupDetail
-          group={selectedGroup}
-          statusFilter={status}
-          onClose={closeGroup}
-          onSelectDevice={openDevice}
-        />
-      )}
+function CategoryOverview() {
+  const { data: categories = [], isLoading, isError } = useQuery({ queryKey: ["inventory-category-summary"], queryFn: inventoryService.getCategorySummary });
+  const [expandedCategoryId, setExpandedCategoryId] = useState<string | null>(null);
+  const toggleCategory = (categoryId: string) => setExpandedCategoryId((current) => (current === categoryId ? null : categoryId));
+  return <div className="grid items-stretch gap-6 xl:grid-cols-[minmax(0,1fr)_24rem]">
+    <section className="panel flex flex-col">
+      <div className="border-b border-gray-200 px-5 py-4"><h2 className="page-title">Inventory</h2><p className="page-description">Current available stock by product category.</p></div>
+      {isLoading && <div className="loading-state p-5">Loading categories...</div>}
+      {isError && <div className="p-5"><ErrorState message="Unable to load inventory categories." /></div>}
+      {!isLoading && !isError && categories.length === 0 && <div className="empty-state p-5">No categories found.</div>}
+      {!isLoading && !isError && categories.length > 0 && <div className="divide-y divide-gray-100">{categories.map((category) => {
+        const outOfStock = category.availableQuantity === 0;
+        const isExpanded = expandedCategoryId === category.categoryId;
+        return <div key={category.categoryId}>
+          <button type="button" onClick={() => toggleCategory(category.categoryId)} className="flex w-full items-center justify-between gap-4 px-3 py-4 text-left transition hover:bg-gray-50 sm:px-5">
+            <div className="min-w-0">
+              <div className="truncate font-semibold text-gray-900">{category.categoryName}</div>
+              {outOfStock && <div className="mt-0.5 text-xs font-semibold uppercase tracking-wide text-red-700">Out of Stock</div>}
+            </div>
+            <div className="flex shrink-0 items-center gap-4">
+              <span className="text-xl font-bold text-gray-900">{formatQuantity(category.availableQuantity)}</span>
+              <span className="text-gray-300 transition hover:text-gray-900">{isExpanded ? "↓" : "→"}</span>
+            </div>
+          </button>
+          {isExpanded && <CategoryModelDropdown categoryId={category.categoryId} />}
+        </div>;
+      })}</div>}
+    </section><RecentActivityPanel title="Activity" pageSize={6} sticky />
+  </div>;
+}
 
-      {selectedDevice && (
-        <DeviceDetail item={selectedDevice} onClose={closeDevice} />
-      )}
-    </AppLayout>
+const DASHBOARD_STATUS_FILTERS = ["LOW_STOCK", "OUT_OF_STOCK"] as const;
+type DashboardStatusFilter = (typeof DASHBOARD_STATUS_FILTERS)[number];
+
+/** URL is the source of truth: derives the canonical filter (or "INVALID"/null)
+ * directly from the raw query value on every render — no effect, no local copy. */
+function normalizeDashboardStatus(raw: string | null): DashboardStatusFilter | "INVALID" | null {
+  if (!raw) return null;
+  const upper = raw.toUpperCase();
+  return (DASHBOARD_STATUS_FILTERS as readonly string[]).includes(upper)
+    ? (upper as DashboardStatusFilter)
+    : "INVALID";
+}
+
+const DASHBOARD_STATUS_COPY: Record<DashboardStatusFilter, { heading: string; description: string; empty: string; loading: string; errorMessage: string }> = {
+  LOW_STOCK: {
+    heading: "Low Stock Products",
+    description: "Products currently below their configured stock threshold.",
+    empty: "No low-stock products found.",
+    loading: "Loading low-stock products...",
+    errorMessage: "Unable to load low-stock products.",
+  },
+  OUT_OF_STOCK: {
+    heading: "Out of Stock Products",
+    description: "Products with no available stock.",
+    empty: "No out-of-stock products found.",
+    loading: "Loading out-of-stock products...",
+    errorMessage: "Unable to load out-of-stock products.",
+  },
+};
+
+function InvalidStockFilterState() {
+  return (
+    <div className="panel empty-state p-8 text-center">
+      <p className="text-sm text-gray-600">That inventory filter isn't recognized.</p>
+      <Link to="/inventory" className="mt-3 inline-block text-sm font-medium text-gray-900 hover:underline">
+        View full inventory
+      </Link>
+    </div>
   );
+}
+
+function DashboardFilteredStock({ status }: { status: DashboardStatusFilter }) {
+  const copy = DASHBOARD_STATUS_COPY[status];
+  const { data, isLoading, isFetching, isError, refetch } = useQuery({
+    queryKey: ["inventory-grouped", "dashboard-status", status],
+    queryFn: () => inventoryService.getGrouped(undefined, status),
+    placeholderData: keepPreviousData, // keeps current results on screen during background refresh
+  });
+
+  const groups = data ?? [];
+  const isInitialLoading = isLoading; // distinct from background refetch (isFetching without isLoading)
+  const isBackgroundRefreshing = isFetching && !isLoading;
+
+  return (
+    <section className="panel flex flex-col">
+      <div className="border-b border-gray-200 px-5 py-4">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <h2 className="page-title">{copy.heading}</h2>
+            <p className="page-description">{copy.description}</p>
+          </div>
+          {isBackgroundRefreshing && <span className="text-xs text-gray-400">Refreshing…</span>}
+        </div>
+        <Link to="/inventory" className="mt-3 inline-flex items-center gap-1 text-sm font-medium text-gray-700 hover:text-gray-900 hover:underline">
+          ← Clear filter
+        </Link>
+      </div>
+
+      {isInitialLoading && <div className="loading-state p-5">{copy.loading}</div>}
+
+      {isError && (
+        <div className="p-5">
+          <ErrorState message={copy.errorMessage} />
+          <div className="mt-3 text-center">
+            <button
+              type="button"
+              onClick={() => refetch()}
+              className="rounded-md border border-gray-300 px-3 py-1.5 text-sm font-medium text-gray-700 transition hover:bg-gray-50"
+            >
+              Retry
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!isInitialLoading && !isError && groups.length === 0 && <div className="empty-state p-5">{copy.empty}</div>}
+
+      {!isInitialLoading && !isError && groups.length > 0 && (
+        <>
+          {/* Mobile: stacked cards — no forced wide table, fields wrap freely. */}
+          <div className="divide-y divide-gray-100 sm:hidden">
+            {groups.map((group) => {
+              const label = displayStatus(group.status);
+              return (
+                <div key={`${group.productCategoryId}-${group.manufacturer}-${group.modelVersion}`} className="p-4">
+                  <div className="flex items-start justify-between gap-3">
+                    <div className="min-w-0">
+                      <div className="text-sm font-semibold text-gray-900">{displayValue(group.modelVersion)}</div>
+                      <div className="text-xs text-gray-500">
+                        {displayValue(group.manufacturer)} · {group.productCategoryName}
+                      </div>
+                    </div>
+                    <span className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] font-semibold ${statusClasses(label)}`}>{label}</span>
+                  </div>
+                  <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-gray-600">
+                    <span>Available: <span className="font-semibold text-gray-900">{formatQuantity(group.availableCount)}</span></span>
+                    <span>Threshold: <span className="font-semibold text-gray-900">{formatQuantity(group.lowStockThreshold)}</span></span>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Tablet/desktop: compact table, current white/minimal Inventory design. */}
+          <div className="hidden overflow-x-auto sm:block">
+            <table className="w-full min-w-[42rem] text-left">
+              <thead>
+                <tr className="table-header">
+                  <th className="px-6 py-3">Category</th>
+                  <th className="px-6 py-3">Manufacturer</th>
+                  <th className="px-6 py-3">Model</th>
+                  <th className="px-6 py-3 text-right">Available</th>
+                  <th className="px-6 py-3 text-right">Threshold</th>
+                  <th className="px-6 py-3">Status</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-gray-100">
+                {groups.map((group) => {
+                  const label = displayStatus(group.status);
+                  return (
+                    <tr key={`${group.productCategoryId}-${group.manufacturer}-${group.modelVersion}`}>
+                      <td className="px-6 py-4 text-sm text-gray-600">{group.productCategoryName}</td>
+                      <td className="px-6 py-4 text-sm text-gray-600">{displayValue(group.manufacturer)}</td>
+                      <td className="px-6 py-4 text-sm font-semibold text-gray-900">{displayValue(group.modelVersion)}</td>
+                      <td className="px-6 py-4 text-right text-sm font-semibold text-gray-900">{formatQuantity(group.availableCount)}</td>
+                      <td className="px-6 py-4 text-right text-sm text-gray-600">{formatQuantity(group.lowStockThreshold)}</td>
+                      <td className="px-6 py-4">
+                        <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${statusClasses(label)}`}>{label}</span>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function Breadcrumbs({ categoryName, productName }: { categoryName?: string; productName?: string }) {
+  const { categoryId } = useParams<{ categoryId: string }>();
+  return <nav aria-label="Breadcrumb" className="mb-5 flex flex-wrap items-center gap-2 text-sm">
+    <Link to="/inventory" className="text-gray-500 hover:text-gray-900 hover:underline">Inventory</Link>
+    {categoryName && <><span className="text-gray-300">›</span><Link to={`/inventory/categories/${encodeURIComponent(categoryId!)}`} className={productName ? "text-gray-500 hover:text-gray-900 hover:underline" : "font-medium text-gray-900"}>{categoryName}</Link></>}
+    {productName && <><span className="text-gray-300">›</span><span className="font-medium text-gray-900">{productName}</span></>}
+  </nav>;
+}
+
+function CategoryModels({ categoryId }: { categoryId: string }) {
+  const navigate = useNavigate();
+  const categoryQuery = useQuery({ queryKey: ["product-category", categoryId], queryFn: () => productCategoryService.getById(categoryId) });
+  const modelsQuery = useQuery({ queryKey: ["inventory-models", categoryId], queryFn: () => inventoryService.getGrouped(categoryId) });
+  const category = categoryQuery.data;
+  return <>
+    <Breadcrumbs categoryName={category?.name} />
+    <div className="mb-5"><h2 className="page-title">{category?.name ?? "Category Stock"}</h2><p className="page-description">Available stock by model and manufacturer.</p></div>
+    {(categoryQuery.isLoading || modelsQuery.isLoading) && <div className="panel loading-state">Loading models...</div>}
+    {(categoryQuery.isError || modelsQuery.isError) && <ErrorState message="Unable to load models for this category." />}
+    {!modelsQuery.isLoading && !modelsQuery.isError && (modelsQuery.data?.length ?? 0) === 0 && <div className="panel empty-state">No models found for this category.</div>}
+    {!modelsQuery.isLoading && !modelsQuery.isError && (modelsQuery.data?.length ?? 0) > 0 && <div className="table-shell overflow-x-auto"><table className="w-full min-w-[42rem] text-left">
+      <thead><tr className="table-header"><th className="px-6 py-3">Model</th><th className="px-6 py-3">Manufacturer</th><th className="px-6 py-3 text-right">Available</th><th className="px-6 py-3">Status</th><th className="px-6 py-3 text-right"><span className="sr-only">Open</span></th></tr></thead>
+      <tbody className="divide-y divide-gray-100">{modelsQuery.data!.map((group) => {
+        const status = stockStatus(group);
+        const query = new URLSearchParams({
+          manufacturer: group.manufacturer ?? "",
+          model: group.modelVersion ?? "",
+        });
+
+        const navigationPath = `/inventory/categories/${encodeURIComponent(categoryId)}/model?${query}`;
+
+        const openModel = () => {
+          navigate(navigationPath);
+        };
+
+        return <tr
+          key={`${group.manufacturer}-${group.modelVersion}`}
+          role="link"
+          tabIndex={0}
+          aria-label={`View available stock for ${group.manufacturer ?? ""} ${group.modelVersion ?? ""}`.trim()}
+          onClick={openModel}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" || event.key === " ") {
+              event.preventDefault();
+              openModel();
+            }
+          }}
+          className="cursor-pointer transition-colors hover:bg-gray-50 focus:outline-none focus-visible:bg-gray-100 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-gray-400"
+        >
+          <td className="px-6 py-4 text-sm font-semibold text-gray-900">
+            {displayValue(group.modelVersion)}
+          </td>
+
+          <td className="px-6 py-4 text-sm text-gray-600">
+            {displayValue(group.manufacturer)}
+          </td>
+
+          <td className="px-6 py-4 text-right text-sm font-semibold text-gray-900">
+            {formatQuantity(group.availableCount)}
+          </td>
+
+          <td className="px-6 py-4">
+            <span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${statusClasses(status)}`}>
+              {status}
+            </span>
+          </td>
+
+          <td className="px-6 py-4 text-right">
+            <span aria-hidden="true" className="text-sm font-medium text-gray-900">
+              View stock →
+            </span>
+          </td>
+        </tr>;
+      })}</tbody>
+    </table></div>}
+  </>;
+}
+
+function AvailableStock({ categoryId }: { categoryId: string }) {
+  const [searchParams] = useSearchParams(); const manufacturer = searchParams.get("manufacturer") ?? ""; const model = searchParams.get("model") ?? "";
+  const categoryQuery = useQuery({ queryKey: ["product-category", categoryId], queryFn: () => productCategoryService.getById(categoryId) });
+  const modelsQuery = useQuery({ queryKey: ["inventory-models", categoryId], queryFn: () => inventoryService.getGrouped(categoryId) });
+  const group = modelsQuery.data?.find((item) => item.manufacturer?.toLocaleLowerCase() === manufacturer.toLocaleLowerCase() && item.modelVersion?.toLocaleLowerCase() === model.toLocaleLowerCase());
+  const devicesQuery = useQuery({ queryKey: ["inventory-available-devices", categoryId, manufacturer, model], queryFn: () => inventoryService.getDevicesForGroup(categoryId, manufacturer, model, "AVAILABLE"), enabled: Boolean(group?.imeiRequired && manufacturer && model) });
+  const productName = [manufacturer, model].filter(Boolean).join(" "); const loading = categoryQuery.isLoading || modelsQuery.isLoading || Boolean(group?.imeiRequired && devicesQuery.isLoading); const error = categoryQuery.isError || modelsQuery.isError || devicesQuery.isError;
+  return <>
+    <Breadcrumbs categoryName={categoryQuery.data?.name} productName={productName || "Available Stock"} />
+    <div className="mb-5"><h2 className="page-title">{productName || "Available Stock"}</h2><p className="page-description">Current available inventory only.</p></div>
+    {loading && <div className="panel loading-state">Loading available stock...</div>}{error && <ErrorState message="Unable to load available stock for this model." />}
+    {!loading && !error && !group && <div className="panel empty-state">No available devices for this model.</div>}
+    {!loading && !error && group && !group.imeiRequired && <div className="panel max-w-2xl p-6"><div className="grid gap-5 sm:grid-cols-2">
+      <div><div className="data-label">Manufacturer</div><div className="data-value">{displayValue(group.manufacturer)}</div></div><div><div className="data-label">Model</div><div className="data-value">{displayValue(group.modelVersion)}</div></div>
+      <div><div className="data-label">Available Quantity</div><div className="mt-1 text-3xl font-bold text-gray-900">{formatQuantity(group.availableCount)}</div></div><div><div className="data-label">Status</div><div className="mt-2"><span className={`rounded-full px-2.5 py-1 text-xs font-semibold ${statusClasses(stockStatus(group))}`}>{stockStatus(group)}</span></div></div>
+    </div></div>}
+    {!loading && !error && group?.imeiRequired && (devicesQuery.data?.length ?? 0) === 0 && <div className="panel empty-state">No available devices for this model.</div>}
+    {!loading && !error && group?.imeiRequired && (devicesQuery.data?.length ?? 0) > 0 && <div className="table-shell overflow-x-auto"><table className="w-full min-w-[42rem] text-left">
+      <thead><tr className="table-header"><th className="px-6 py-3">IMEI / Serial Number</th><th className="px-6 py-3">Model</th><th className="px-6 py-3">Manufacturer</th><th className="px-6 py-3">Current Status</th></tr></thead>
+      <tbody className="divide-y divide-gray-100">
+        {devicesQuery.data!.map((device) => (
+          <tr key={device.id} className="hover:bg-gray-50">
+            <td className="px-6 py-4 text-sm font-semibold">
+              <Link
+                to={`/devices/${encodeURIComponent(device.id)}`}
+                className="text-gray-900 hover:underline focus:outline-none focus-visible:underline"
+              >
+                {displayValue(device.imeiOrSerialNumber)}
+              </Link>
+            </td>
+
+            <td className="px-6 py-4 text-sm text-gray-600">
+              {displayValue(device.modelVersion)}
+            </td>
+
+            <td className="px-6 py-4 text-sm text-gray-600">
+              {displayValue(device.manufacturer)}
+            </td>
+
+            <td className="px-6 py-4">
+              <span className="rounded-full bg-green-50 px-2.5 py-1 text-xs font-semibold text-green-700">
+                AVAILABLE
+              </span>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table></div>}
+  </>;
+}
+
+export default function Inventory() {
+  const { categoryId } = useParams<{ categoryId: string }>(); const location = useLocation(); const modelView = location.pathname.endsWith("/model");
+  const [searchParams] = useSearchParams();
+  // Derived directly from the URL on every render (no effect, no local copy) so
+  // Back/Forward and direct URL entry both work and the URL stays the source of truth.
+  const dashboardStatus = categoryId ? null : normalizeDashboardStatus(searchParams.get("status"));
+
+  let content;
+  if (categoryId) {
+    content = modelView ? <AvailableStock categoryId={categoryId} /> : <CategoryModels categoryId={categoryId} />;
+  } else if (dashboardStatus === "LOW_STOCK" || dashboardStatus === "OUT_OF_STOCK") {
+    content = <DashboardFilteredStock status={dashboardStatus} />;
+  } else if (dashboardStatus === "INVALID") {
+    content = <InvalidStockFilterState />;
+  } else {
+    content = <CategoryOverview />;
+  }
+
+  return <AppLayout title="Inventory">{content}</AppLayout>;
 }
